@@ -46,14 +46,14 @@ lazy val `workflows4s-core` = (project in file("workflows4s-core"))
   .settings(
     libraryDependencies ++= Seq(
       "org.typelevel"              %% "cats-core"        % "2.13.0",
-      "com.typesafe.scala-logging" %% "scala-logging"    % "3.9.6",
+      "com.typesafe.scala-logging" %% "scala-logging"    % "4.0.0",
       "io.circe"                   %% "circe-core"       % circeVersion, // for model serialization
       "io.circe"                   %% "circe-generic"    % circeVersion, // for model serialization
-      "com.lihaoyi"                %% "sourcecode"       % "0.4.5", // for auto naming
+      "com.lihaoyi"                %% "sourcecode"       % "0.4.6", // for auto naming
       "org.typelevel"              %% "cats-effect"      % "3.7.1"     % Test,
-      "dev.zio"                    %% "zio"              % "2.1.27"    % Test,
+      "dev.zio"                    %% "zio"              % "2.1.28"    % Test,
       "dev.zio"                    %% "zio-interop-cats" % "23.1.0.15" % Test,
-      "ch.qos.logback"              % "logback-classic"  % "1.6.8"     % Test,
+      "ch.qos.logback"              % "logback-classic"  % "1.6.10"    % Test,
     ),
     Test / parallelExecution := false,
   )
@@ -102,7 +102,7 @@ lazy val `workflows4s-doobie` = (project in file("workflows4s-doobie"))
       "com.dimafeng"  %% "testcontainers-scala-scalatest"  % testcontainersScalaVersion % Test,
       "com.dimafeng"  %% "testcontainers-scala-postgresql" % testcontainersScalaVersion % Test,
       "org.postgresql" % "postgresql"                      % "42.7.15"                  % Test,
-      "org.xerial"     % "sqlite-jdbc"                     % "3.54.1.0"                 % Test,
+      "org.xerial"     % "sqlite-jdbc"                     % "3.55.0.0"                 % Test,
     ),
   )
   .dependsOn(`workflows4s-core` % "compile->compile;test->test")
@@ -165,8 +165,8 @@ lazy val `workflows4s-web-ui` = (project in file("workflows4s-web-ui"))
       "io.circe"                      %% "circe-core"         % circeVersion,
       "io.circe"                      %% "circe-generic"      % circeVersion,
       "io.circe"                      %% "circe-parser"       % circeVersion,
-      "com.softwaremill.sttp.tapir"   %% "tapir-sttp-client4" % "1.14.1",
-      "com.softwaremill.sttp.client4" %% "cats"               % "4.1.3",
+      "com.softwaremill.sttp.tapir"   %% "tapir-sttp-client4" % "1.14.5",
+      "com.softwaremill.sttp.client4" %% "cats"               % "4.1.6",
       "org.business4s"                %% "forms4s-jsonschema" % "0.3.0",
       "org.business4s"                %% "forms4s-tyrian"     % "0.3.0",
       "org.business4s"                %% "forms4s-circe"      % "0.3.0",
@@ -222,18 +222,18 @@ lazy val `workflows4s-example` = (project in file("workflows4s-example"))
       "org.apache.pekko"       %% "pekko-serialization-jackson"     % "2.0.0",
       "com.h2database"          % "h2"                              % "2.5.252",
       "io.r2dbc"                % "r2dbc-h2"                        % "1.1.0.RELEASE",
-      "com.github.pjfanning"   %% "pekko-http-circe"                % "4.0.0",
-      "ch.qos.logback"          % "logback-classic"                 % "1.6.8",
-      "dev.zio"                %% "zio"                             % "2.1.27",
+      "com.github.pjfanning"   %% "pekko-http-circe"                % "4.1.0",
+      "ch.qos.logback"          % "logback-classic"                 % "1.6.10",
+      "dev.zio"                %% "zio"                             % "2.1.28",
       "dev.zio"                %% "zio-interop-cats"                % "23.1.0.3",
       "org.scalamock"          %% "scalamock-scalatest"             % "7.6.3"                    % Test,
       "org.apache.pekko"       %% "pekko-actor-testkit-typed"       % pekkoVersion               % Test,
       "com.dimafeng"           %% "testcontainers-scala-scalatest"  % testcontainersScalaVersion % Test,
       "com.dimafeng"           %% "testcontainers-scala-postgresql" % testcontainersScalaVersion % Test,
       "org.postgresql"          % "postgresql"                      % "42.7.15"                  % Test,
-      "org.xerial"              % "sqlite-jdbc"                     % "3.54.1.0"                 % Test,
-      "org.seleniumhq.selenium" % "selenium-java"                   % "4.54.0"                   % Test,
-      "org.seleniumhq.selenium" % "selenium-chrome-driver"          % "4.54.0"                   % Test,
+      "org.xerial"              % "sqlite-jdbc"                     % "3.55.0.0"                 % Test,
+      "org.seleniumhq.selenium" % "selenium-java"                   % "4.55.0"                   % Test,
+      "org.seleniumhq.selenium" % "selenium-chrome-driver"          % "4.55.0"                   % Test,
     ),
     Test / parallelExecution := false, // otherwise akka clusters clash
     pekkoTestSettings,
@@ -284,7 +284,7 @@ lazy val commonSettings = Seq(
   scalacOptions ++= Seq("-no-indent", "-Xmax-inlines", "64", "-explain-cyclic", "-Ydebug-cyclic"),
   libraryDependencies ++= Seq(
     "org.scalatest" %% "scalatest"       % "3.2.20" % Test,
-    "ch.qos.logback" % "logback-classic" % "1.6.8"  % Test,
+    "ch.qos.logback" % "logback-classic" % "1.6.10" % Test,
   ),
   // scalafix settings
   semanticdbEnabled := true, // enable SemanticDB
@@ -304,9 +304,9 @@ lazy val commonSettings = Seq(
 )
 
 lazy val pekkoVersion               = "2.0.0"
-lazy val pekkoHttpVersion           = "2.0.0"
+lazy val pekkoHttpVersion           = "2.0.1"
 lazy val testcontainersScalaVersion = "0.44.1"
-lazy val tapirVersion               = "1.14.1"
+lazy val tapirVersion               = "1.14.5"
 lazy val circeVersion               = "0.14.17"
 
 addCommandAlias("prePR", List("compile", "Test / compile", "test", "scalafmtCheckAll").mkString(";", ";", ""))
