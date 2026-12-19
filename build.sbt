@@ -53,7 +53,7 @@ lazy val `workflows4s-core` = (project in file("workflows4s-core"))
       "org.typelevel"              %% "cats-effect"      % "3.7.1"     % Test,
       "dev.zio"                    %% "zio"              % "2.1.27"    % Test,
       "dev.zio"                    %% "zio-interop-cats" % "23.1.0.15" % Test,
-      "ch.qos.logback"              % "logback-classic"  % "1.6.8"     % Test,
+      "ch.qos.logback"              % "logback-classic"  % "1.6.10"    % Test,
     ),
     Test / parallelExecution := false,
   )
@@ -223,7 +223,7 @@ lazy val `workflows4s-example` = (project in file("workflows4s-example"))
       "com.h2database"          % "h2"                              % "2.5.252",
       "io.r2dbc"                % "r2dbc-h2"                        % "1.1.0.RELEASE",
       "com.github.pjfanning"   %% "pekko-http-circe"                % "4.0.0",
-      "ch.qos.logback"          % "logback-classic"                 % "1.6.8",
+      "ch.qos.logback"          % "logback-classic"                 % "1.6.10",
       "dev.zio"                %% "zio"                             % "2.1.27",
       "dev.zio"                %% "zio-interop-cats"                % "23.1.0.3",
       "org.scalamock"          %% "scalamock-scalatest"             % "7.6.3"                    % Test,
@@ -284,7 +284,7 @@ lazy val commonSettings = Seq(
   scalacOptions ++= Seq("-no-indent", "-Xmax-inlines", "64", "-explain-cyclic", "-Ydebug-cyclic"),
   libraryDependencies ++= Seq(
     "org.scalatest" %% "scalatest"       % "3.2.20" % Test,
-    "ch.qos.logback" % "logback-classic" % "1.6.8"  % Test,
+    "ch.qos.logback" % "logback-classic" % "1.6.10" % Test,
   ),
   // scalafix settings
   semanticdbEnabled := true, // enable SemanticDB
