@@ -232,8 +232,8 @@ lazy val `workflows4s-example` = (project in file("workflows4s-example"))
       "com.dimafeng"           %% "testcontainers-scala-postgresql" % testcontainersScalaVersion % Test,
       "org.postgresql"          % "postgresql"                      % "42.7.15"                  % Test,
       "org.xerial"              % "sqlite-jdbc"                     % "3.54.1.0"                 % Test,
-      "org.seleniumhq.selenium" % "selenium-java"                   % "4.54.0"                   % Test,
-      "org.seleniumhq.selenium" % "selenium-chrome-driver"          % "4.54.0"                   % Test,
+      "org.seleniumhq.selenium" % "selenium-java"                   % "4.55.0"                   % Test,
+      "org.seleniumhq.selenium" % "selenium-chrome-driver"          % "4.55.0"                   % Test,
     ),
     Test / parallelExecution := false, // otherwise akka clusters clash
     pekkoTestSettings,
