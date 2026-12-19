@@ -49,11 +49,11 @@ lazy val `workflows4s-core` = (project in file("workflows4s-core"))
       "com.typesafe.scala-logging" %% "scala-logging"    % "3.9.6",
       "io.circe"                   %% "circe-core"       % circeVersion, // for model serialization
       "io.circe"                   %% "circe-generic"    % circeVersion, // for model serialization
-      "com.lihaoyi"                %% "sourcecode"       % "0.4.4", // for auto naming
+      "com.lihaoyi"                %% "sourcecode"       % "0.4.5", // for auto naming
       "org.typelevel"              %% "cats-effect"      % "3.7.1"     % Test,
       "dev.zio"                    %% "zio"              % "2.1.27"    % Test,
-      "dev.zio"                    %% "zio-interop-cats" % "23.1.0.14" % Test,
-      "ch.qos.logback"              % "logback-classic"  % "1.6.5"     % Test,
+      "dev.zio"                    %% "zio-interop-cats" % "23.1.0.15" % Test,
+      "ch.qos.logback"              % "logback-classic"  % "1.6.8"     % Test,
     ),
     Test / parallelExecution := false,
   )
@@ -84,11 +84,12 @@ lazy val `workflows4s-pekko` = (project in file("workflows4s-pekko"))
       "org.apache.pekko" %% "pekko-cluster-typed"          % pekkoVersion,
       "org.apache.pekko" %% "pekko-cluster-sharding-typed" % pekkoVersion,
       "org.apache.pekko" %% "pekko-persistence-testkit"    % pekkoVersion    % Test,
-      "org.apache.pekko" %% "pekko-persistence-jdbc"       % "1.1.1"         % Test,
+      "org.apache.pekko" %% "pekko-persistence-jdbc"       % "2.0.0"         % Test,
       "com.h2database"    % "h2"                           % "2.5.252"       % Test,
       "io.r2dbc"          % "r2dbc-h2"                     % "1.1.0.RELEASE" % Test,
-      "io.altoo"         %% "pekko-kryo-serialization"     % "1.5.2",
+      "io.altoo"         %% "pekko-kryo-serialization"     % "1.6.0"         % Test,
     ),
+    pekkoTestSettings,
   )
   .dependsOn(`workflows4s-core` % "compile->compile;test->test")
 
@@ -100,8 +101,8 @@ lazy val `workflows4s-doobie` = (project in file("workflows4s-doobie"))
       "io.circe"      %% "circe-parser"                    % circeVersion,
       "com.dimafeng"  %% "testcontainers-scala-scalatest"  % testcontainersScalaVersion % Test,
       "com.dimafeng"  %% "testcontainers-scala-postgresql" % testcontainersScalaVersion % Test,
-      "org.postgresql" % "postgresql"                      % "42.7.14"                  % Test,
-      "org.xerial"     % "sqlite-jdbc"                     % "3.53.4.0"                 % Test,
+      "org.postgresql" % "postgresql"                      % "42.7.15"                  % Test,
+      "org.xerial"     % "sqlite-jdbc"                     % "3.54.1.0"                 % Test,
     ),
   )
   .dependsOn(`workflows4s-core` % "compile->compile;test->test")
@@ -110,7 +111,7 @@ lazy val `workflows4s-filesystem` = (project in file("workflows4s-filesystem"))
   .settings(commonSettings)
   .settings(
     libraryDependencies ++= Seq(
-      "co.fs2" %% "fs2-io" % "3.14.0",
+      "co.fs2" %% "fs2-io" % "3.16.0",
     ),
   )
   .dependsOn(`workflows4s-core` % "compile->compile;test->test")
@@ -165,7 +166,7 @@ lazy val `workflows4s-web-ui` = (project in file("workflows4s-web-ui"))
       "io.circe"                      %% "circe-generic"      % circeVersion,
       "io.circe"                      %% "circe-parser"       % circeVersion,
       "com.softwaremill.sttp.tapir"   %% "tapir-sttp-client4" % "1.14.1",
-      "com.softwaremill.sttp.client4" %% "cats"               % "4.0.27",
+      "com.softwaremill.sttp.client4" %% "cats"               % "4.1.3",
       "org.business4s"                %% "forms4s-jsonschema" % "0.3.0",
       "org.business4s"                %% "forms4s-tyrian"     % "0.3.0",
       "org.business4s"                %% "forms4s-circe"      % "0.3.0",
@@ -213,28 +214,29 @@ lazy val `workflows4s-example` = (project in file("workflows4s-example"))
   .settings(commonSettings)
   .settings(
     libraryDependencies ++= Seq(
-      "org.http4s"             %% "http4s-ember-server"             % "0.23.38",
-      "org.http4s"             %% "http4s-dsl"                      % "0.23.38",
+      "org.http4s"             %% "http4s-ember-server"             % "0.23.39",
+      "org.http4s"             %% "http4s-dsl"                      % "0.23.39",
       "org.apache.pekko"       %% "pekko-http"                      % pekkoHttpVersion, // for interacting with the app
       "org.apache.pekko"       %% "pekko-cluster-sharding-typed"    % pekkoVersion, // for realistic example and spawning actors
-      "org.apache.pekko"       %% "pekko-persistence-jdbc"          % "1.3.0", // published locally until the release is there
-      "org.apache.pekko"       %% "pekko-serialization-jackson"     % "1.7.1",
+      "org.apache.pekko"       %% "pekko-persistence-jdbc"          % "2.0.0",
+      "org.apache.pekko"       %% "pekko-serialization-jackson"     % "2.0.0",
       "com.h2database"          % "h2"                              % "2.5.252",
       "io.r2dbc"                % "r2dbc-h2"                        % "1.1.0.RELEASE",
-      "com.github.pjfanning"   %% "pekko-http-circe"                % "3.12.0",
-      "ch.qos.logback"          % "logback-classic"                 % "1.6.5",
+      "com.github.pjfanning"   %% "pekko-http-circe"                % "4.0.0",
+      "ch.qos.logback"          % "logback-classic"                 % "1.6.8",
       "dev.zio"                %% "zio"                             % "2.1.27",
       "dev.zio"                %% "zio-interop-cats"                % "23.1.0.3",
-      "org.scalamock"          %% "scalamock-scalatest"             % "7.6.1"                    % Test,
+      "org.scalamock"          %% "scalamock-scalatest"             % "7.6.3"                    % Test,
       "org.apache.pekko"       %% "pekko-actor-testkit-typed"       % pekkoVersion               % Test,
       "com.dimafeng"           %% "testcontainers-scala-scalatest"  % testcontainersScalaVersion % Test,
       "com.dimafeng"           %% "testcontainers-scala-postgresql" % testcontainersScalaVersion % Test,
-      "org.postgresql"          % "postgresql"                      % "42.7.14"                  % Test,
-      "org.xerial"              % "sqlite-jdbc"                     % "3.53.4.0"                 % Test,
-      "org.seleniumhq.selenium" % "selenium-java"                   % "4.51.0"                   % Test,
-      "org.seleniumhq.selenium" % "selenium-chrome-driver"          % "4.51.0"                   % Test,
+      "org.postgresql"          % "postgresql"                      % "42.7.15"                  % Test,
+      "org.xerial"              % "sqlite-jdbc"                     % "3.54.1.0"                 % Test,
+      "org.seleniumhq.selenium" % "selenium-java"                   % "4.54.0"                   % Test,
+      "org.seleniumhq.selenium" % "selenium-chrome-driver"          % "4.54.0"                   % Test,
     ),
     Test / parallelExecution := false, // otherwise akka clusters clash
+    pekkoTestSettings,
     publish / skip           := true,
   )
   .dependsOn(
@@ -259,18 +261,30 @@ lazy val `workflows4s-example` = (project in file("workflows4s-example"))
     dockerUpdateLatest              := true,
     dockerBuildOptions ++= Seq("--platform=linux/amd64"),
     reStart / mainClass             := Some("workflows4s.example.api.Server"),
+    // Agrona 2 (used by Pekko 2 remoting) reads jdk.internal.misc.Unsafe
+    reStart / javaOptions += agronaJavaOption,
+    Universal / javaOptions += s"-J$agronaJavaOption",
   )
   // fully qualified: the sbt-revolver fork auto-imports an ambiguous second `Revolver` object
   .settings(spray.revolver.RevolverPlugin.autoImport.Revolver.enableDebugging(port = 5050))
 
 lazy val scala3Version = "3.9.0"
 
+// Agrona 2 (used by Pekko 2 remoting) reads jdk.internal.misc.Unsafe. The JVM must export this package.
+lazy val agronaJavaOption = "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED"
+
+// The sbt JVM does not have the export, thus the tests that start Pekko run in a forked JVM.
+lazy val pekkoTestSettings = Seq(
+  Test / fork := true,
+  Test / javaOptions += agronaJavaOption,
+)
+
 lazy val commonSettings = Seq(
   scalaVersion      := scala3Version,
   scalacOptions ++= Seq("-no-indent", "-Xmax-inlines", "64", "-explain-cyclic", "-Ydebug-cyclic"),
   libraryDependencies ++= Seq(
     "org.scalatest" %% "scalatest"       % "3.2.20" % Test,
-    "ch.qos.logback" % "logback-classic" % "1.6.5"  % Test,
+    "ch.qos.logback" % "logback-classic" % "1.6.8"  % Test,
   ),
   // scalafix settings
   semanticdbEnabled := true, // enable SemanticDB
@@ -289,8 +303,8 @@ lazy val commonSettings = Seq(
   Test / tpolecatExcludeOptions += ScalacOptions.warnNonUnitStatement,
 )
 
-lazy val pekkoVersion               = "1.7.1"
-lazy val pekkoHttpVersion           = "1.4.2"
+lazy val pekkoVersion               = "2.0.0"
+lazy val pekkoHttpVersion           = "2.0.0"
 lazy val testcontainersScalaVersion = "0.44.1"
 lazy val tapirVersion               = "1.14.1"
 lazy val circeVersion               = "0.14.17"
@@ -325,3 +339,6 @@ Global / onChangedBuildSource := ReloadOnSourceChanges
 
 // required for docker tags
 ThisBuild / dynverSeparator := "-"
+
+// pekko-kryo-serialization has no release for Pekko 2 yet and depends on Pekko 1. We use it only in tests.
+ThisBuild / libraryDependencySchemes += "org.apache.pekko" %% "pekko-actor" % VersionScheme.Always
