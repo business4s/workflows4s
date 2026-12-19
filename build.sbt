@@ -51,7 +51,7 @@ lazy val `workflows4s-core` = (project in file("workflows4s-core"))
       "io.circe"                   %% "circe-generic"    % circeVersion, // for model serialization
       "com.lihaoyi"                %% "sourcecode"       % "0.4.6", // for auto naming
       "org.typelevel"              %% "cats-effect"      % "3.7.1"     % Test,
-      "dev.zio"                    %% "zio"              % "2.1.27"    % Test,
+      "dev.zio"                    %% "zio"              % "2.1.28"    % Test,
       "dev.zio"                    %% "zio-interop-cats" % "23.1.0.15" % Test,
       "ch.qos.logback"              % "logback-classic"  % "1.6.10"    % Test,
     ),
@@ -224,7 +224,7 @@ lazy val `workflows4s-example` = (project in file("workflows4s-example"))
       "io.r2dbc"                % "r2dbc-h2"                        % "1.1.0.RELEASE",
       "com.github.pjfanning"   %% "pekko-http-circe"                % "4.1.0",
       "ch.qos.logback"          % "logback-classic"                 % "1.6.10",
-      "dev.zio"                %% "zio"                             % "2.1.27",
+      "dev.zio"                %% "zio"                             % "2.1.28",
       "dev.zio"                %% "zio-interop-cats"                % "23.1.0.3",
       "org.scalamock"          %% "scalamock-scalatest"             % "7.6.3"                    % Test,
       "org.apache.pekko"       %% "pekko-actor-testkit-typed"       % pekkoVersion               % Test,
