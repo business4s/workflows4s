@@ -46,7 +46,7 @@ lazy val `workflows4s-core` = (project in file("workflows4s-core"))
   .settings(
     libraryDependencies ++= Seq(
       "org.typelevel"              %% "cats-core"        % "2.13.0",
-      "com.typesafe.scala-logging" %% "scala-logging"    % "3.9.6",
+      "com.typesafe.scala-logging" %% "scala-logging"    % "4.0.0",
       "io.circe"                   %% "circe-core"       % circeVersion, // for model serialization
       "io.circe"                   %% "circe-generic"    % circeVersion, // for model serialization
       "com.lihaoyi"                %% "sourcecode"       % "0.4.6", // for auto naming
