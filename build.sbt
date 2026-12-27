@@ -303,7 +303,7 @@ lazy val commonSettings = Seq(
   Test / tpolecatExcludeOptions += ScalacOptions.warnNonUnitStatement,
 )
 
-lazy val pekkoVersion               = "2.0.0"
+lazy val pekkoVersion               = "2.1.0"
 lazy val pekkoHttpVersion           = "2.0.1"
 lazy val testcontainersScalaVersion = "0.44.1"
 lazy val tapirVersion               = "1.14.5"
