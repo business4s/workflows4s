@@ -85,7 +85,7 @@ lazy val `workflows4s-pekko` = (project in file("workflows4s-pekko"))
       "org.apache.pekko" %% "pekko-cluster-sharding-typed" % pekkoVersion,
       "org.apache.pekko" %% "pekko-persistence-testkit"    % pekkoVersion    % Test,
       "org.apache.pekko" %% "pekko-persistence-jdbc"       % "2.0.0"         % Test,
-      "com.h2database"    % "h2"                           % "2.5.252"       % Test,
+      "com.h2database"    % "h2"                           % "2.6.260"       % Test,
       "io.r2dbc"          % "r2dbc-h2"                     % "1.1.0.RELEASE" % Test,
       "io.altoo"         %% "pekko-kryo-serialization"     % "1.6.0"         % Test,
     ),
@@ -220,7 +220,7 @@ lazy val `workflows4s-example` = (project in file("workflows4s-example"))
       "org.apache.pekko"       %% "pekko-cluster-sharding-typed"    % pekkoVersion, // for realistic example and spawning actors
       "org.apache.pekko"       %% "pekko-persistence-jdbc"          % "2.0.0",
       "org.apache.pekko"       %% "pekko-serialization-jackson"     % "2.0.0",
-      "com.h2database"          % "h2"                              % "2.5.252",
+      "com.h2database"          % "h2"                              % "2.6.260",
       "io.r2dbc"                % "r2dbc-h2"                        % "1.1.0.RELEASE",
       "com.github.pjfanning"   %% "pekko-http-circe"                % "4.1.0",
       "ch.qos.logback"          % "logback-classic"                 % "1.6.10",
