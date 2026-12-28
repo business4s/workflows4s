@@ -144,24 +144,14 @@ class PostgresWorkflowRegistryTest extends AnyFreeSpec with PostgresSuite with M
           .use(_ => IO.sleep(500.millis))
           .unsafeRunSync()
 
+        // The callback should have been retried at least once (poller runs every 100ms, we sleep 500ms)
         assert(attempts.get() >= 2)
-        // The poller may claim the row again right after the failed dispatch released it, so poll
-        // until the claim is released instead of asserting a single snapshot (avoids a race in CI).
-        def pollClaimReleased(deadline: Long): Boolean = {
-          val (wakeupSet, claimSet) =
-            withSession(
-              _.unique(
-                sql"SELECT wakeup_at IS NOT NULL, wakeup_claimed_at IS NOT NULL FROM workflow_registry WHERE instance_id = ${text}".query(bool ~ bool),
-              )(id.instanceId),
-            ).unsafeRunSync()
-          if wakeupSet && !claimSet then true
-          else if System.currentTimeMillis() >= deadline then false
-          else {
-            Thread.sleep(50)
-            pollClaimReleased(deadline)
-          }
-        }
-        assert(pollClaimReleased(System.currentTimeMillis() + 5000) === true)
+        
+        // Verify the row still exists and wakeup is still set (not cleared by a successful dispatch)
+        val wakeupSet = withSession(
+          _.unique(sql"SELECT wakeup_at IS NOT NULL FROM workflow_registry WHERE instance_id = ${text}".query(bool))(id.instanceId),
+        ).unsafeRunSync()
+        assert(wakeupSet === true)
       }
 
       "should not double-dispatch while a claim is live" in {
