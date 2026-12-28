@@ -17,6 +17,12 @@ A workflow instance never holds a connection: every operation (`queryState`, `de
 for its duration and gives it back afterwards. Creating instances therefore does not consume connections, and a pool of size `N` is not exhausted
 by `N` handles.
 
+Within one operation the leased session is reused everywhere: lock, event replay, event persistence, and database-backed engine hooks.
+If the engine's registry is a `PostgresWorkflowRegistry` that shares the same connection source, pass the runtime's `OperationSession` to it
+(see `DatabaseRuntime.createWithOperationSession`) so its writes join the operation's session instead of leasing a second one.
+This keeps an operation in a single transaction — a persisted event is rolled back together with the operation if a later step fails —
+and lets the whole operation run on a pool of size one.
+
 ## Usage
 
 Follow these steps to use the `DatabaseRuntime`. Detailed explanations are provided in the sections below:

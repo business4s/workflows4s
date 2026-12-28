@@ -2,6 +2,7 @@ package workflows4s.skunk
 
 import cats.effect.IO
 import cats.effect.kernel.Resource
+import cats.effect.unsafe.implicits.global
 import skunk.Session
 import workflows4s.runtime.instanceengine.WorkflowInstanceEngine
 import workflows4s.runtime.{WorkflowInstance, WorkflowInstanceId, WorkflowRuntime}
@@ -13,6 +14,9 @@ import workflows4s.wio.{ActiveWorkflow, WCEvent, WCState, WorkflowContext}
   *
   * The connection source is a `Resource[IO, Session[IO]]`, typically a pool. A workflow instance holds no session: every operation leases one for its
   * duration and releases it afterwards, so creating instances does not consume connections.
+  *
+  * Pass the same connection source to the registry and knocker upper used by the engine: they share the runtime's [[OperationSession]], so their
+  * database writes join the session the instance operation already holds instead of leasing a second one.
   */
 class DatabaseRuntime[Ctx <: WorkflowContext](
     val workflow: Initial[Ctx],
@@ -21,15 +25,38 @@ class DatabaseRuntime[Ctx <: WorkflowContext](
     sessions: Resource[IO, Session[IO]],
     storage: WorkflowStorage[WCEvent[Ctx]],
     val templateId: String,
+    operationSession: OperationSession,
 ) extends WorkflowRuntime[IO, Ctx] {
 
   override def createInstance(id: String): IO[WorkflowInstance[IO, WCState[Ctx]]] = {
     val instanceId = WorkflowInstanceId(templateId, id)
-    IO.pure(new DbWorkflowInstance[Ctx](instanceId, ActiveWorkflow(instanceId, workflow, initialState), storage, engine, sessions))
+    IO.pure(
+      new DbWorkflowInstance[Ctx](instanceId, ActiveWorkflow(instanceId, workflow, initialState), storage, engine, sessions, operationSession),
+    )
   }
 }
 
 object DatabaseRuntime {
+
+  /** Creates a runtime whose operations lease sessions from `sessions`. The returned [[OperationSession]] is shared with every instance of this
+    * runtime; pass it to the registry and knocker upper that share the same connection source, so their writes reuse the session of the running
+    * operation.
+    */
+  def createWithOperationSession[Ctx <: WorkflowContext](
+      workflow: Initial[Ctx],
+      initialState: WCState[Ctx],
+      sessions: Resource[IO, Session[IO]],
+      engine: WorkflowInstanceEngine[IO, Ctx],
+      storage: WorkflowStorage[WCEvent[Ctx]],
+      templateId: String,
+  ): IO[(DatabaseRuntime[Ctx], OperationSession)] =
+    OperationSession().map { operationSession =>
+      (
+        new DatabaseRuntime[Ctx](workflow, initialState, engine, sessions, storage, templateId, operationSession),
+        operationSession,
+      )
+    }
+
   def create[Ctx <: WorkflowContext](
       workflow: Initial[Ctx],
       initialState: WCState[Ctx],
@@ -38,5 +65,5 @@ object DatabaseRuntime {
       storage: WorkflowStorage[WCEvent[Ctx]],
       templateId: String, // this has to be explicit, as it will be saved in the database and has to be consistent across runtimes
   ): DatabaseRuntime[Ctx] =
-    new DatabaseRuntime[Ctx](workflow, initialState, engine, sessions, storage, templateId)
+    createWithOperationSession(workflow, initialState, sessions, engine, storage, templateId).unsafeRunSync()._1
 }

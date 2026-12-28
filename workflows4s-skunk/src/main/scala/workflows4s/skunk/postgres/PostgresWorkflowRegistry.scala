@@ -15,6 +15,7 @@ import workflows4s.runtime.WorkflowInstanceId
 import workflows4s.runtime.registry.WorkflowRegistry.ExecutionStatus
 import workflows4s.runtime.registry.{WorkflowRegistry, WorkflowSearch}
 import workflows4s.runtime.wakeup.KnockerUpper
+import workflows4s.skunk.OperationSession
 import workflows4s.wio.ActiveWorkflow
 
 import java.time.{Clock, Instant, OffsetDateTime, ZoneOffset}
@@ -25,6 +26,9 @@ import scala.concurrent.duration.{DurationInt, FiniteDuration}
   *
   * The connection source is a `Resource[IO, Session[IO]]`, typically a pool. No session is held by the registry: every operation leases one for its
   * duration and releases it afterwards.
+  *
+  * When the registry shares its connection source with a Skunk `DatabaseRuntime`, pass that runtime's [[OperationSession]] as `operationSession`:
+  * registry writes triggered from inside an instance operation then reuse the session that operation already holds, instead of leasing a second one.
   *
   * Finished rows are deleted by default; pass `keepFinished = true` to retain them. Concurrent upserts are throttled by `updated_at` so a stale write
   * never overwrites a fresher one.
@@ -38,6 +42,12 @@ trait PostgresWorkflowRegistry
   /** Workflows last seen `Running` that have not been updated for at least `notUpdatedFor`. Use to recover instances whose execution was interrupted.
     */
   def getExecutingWorkflows(notUpdatedFor: FiniteDuration): fs2.Stream[IO, WorkflowInstanceId]
+
+  /** The connection source this registry leases its sessions from. */
+  def sessions: Resource[IO, Session[IO]]
+
+  /** The operation session this registry participates in, if it shares its connection source with a Skunk `DatabaseRuntime`. */
+  def operationSession: Option[OperationSession]
 }
 
 object PostgresWorkflowRegistry {
@@ -50,19 +60,23 @@ object PostgresWorkflowRegistry {
       keepFinished: Boolean = false,
       taggers: Map[String, WorkflowRegistry.Tagger[?]] = Map.empty,
       claimTimeout: FiniteDuration = 1.minute,
+      operationSession: Option[OperationSession] = None,
   ): IO[PostgresWorkflowRegistry] =
-    IO(new Impl(sessions, tableName, pollInterval, clock, keepFinished, taggers, claimTimeout))
+    IO(new Impl(sessions, tableName, pollInterval, clock, keepFinished, taggers, claimTimeout, operationSession))
 
   private class Impl(
-      sessions: Resource[IO, Session[IO]],
+      val sessions: Resource[IO, Session[IO]],
       tableName: String,
       pollInterval: FiniteDuration,
       clock: Clock,
       keepFinished: Boolean,
       taggers: Map[String, WorkflowRegistry.Tagger[?]],
       claimTimeout: FiniteDuration,
+      operationSessionOpt: Option[OperationSession],
   ) extends PostgresWorkflowRegistry
       with StrictLogging {
+
+    override val operationSession: Option[OperationSession] = operationSessionOpt
 
     private val table: Identifier = Identifier.fromValue(tableName).fold(e => throw new IllegalArgumentException(e.toString), identity)
 
@@ -70,9 +84,14 @@ object PostgresWorkflowRegistry {
 
     private def nowTs: OffsetDateTime = OffsetDateTime.ofInstant(Instant.now(clock), ZoneOffset.UTC)
 
-    /** Runs `f` on a session leased from the pool; the session is returned when the operation finishes, fails, or is cancelled. */
+    /** Runs `f` on the session of the current operation, if there is one, and on a session leased from the pool otherwise. The session is returned
+      * when the operation finishes, fails, or is cancelled.
+      *
+      * Registry writes are usually triggered from inside a workflow instance operation, which already holds a session. Reusing it keeps the registry
+      * write in that operation's transaction and avoids leasing a second session, which would deadlock a pool of size one.
+      */
     private def withSession[T](f: Session[IO] => IO[T]): IO[T] =
-      sessions.use(f)
+      operationSessionOpt.fold(sessions.use(f))(_.use(sessions)(f))
 
     override def upsertInstance(inst: ActiveWorkflow[?], executionStatus: ExecutionStatus): IO[Unit] =
       withSession(session => upsertInstanceOn(session, inst, executionStatus))
