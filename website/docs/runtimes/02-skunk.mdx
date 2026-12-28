@@ -76,3 +76,24 @@ It is designed to work safely with the Skunk runtime's session management.
 
 If you must use `SleepingKnockerUpper` or a similar timer-based mechanism with the Skunk runtime, ensure that the wakeup callback
 acquires its own session explicitly rather than relying on the inherited `IOLocal` value.
+
+## Registry Transaction Semantics
+
+When the registry shares its `OperationSession` with the runtime (via `DatabaseRuntime.createWithOperationSession`),
+registry writes join the workflow's transaction. This means a `Running` status written before an external effect is committed
+only if the entire workflow transaction succeeds.
+
+**Implication for direct signals:** If a workflow receives a direct signal (not a wakeup) and performs an external effect
+(e.g., an HTTP call) before the transaction commits, and the transaction then rolls back, the external effect remains but the
+registry record is lost. The workflow becomes invisible to `getExecutingWorkflows` and cannot be recovered automatically.
+
+**Workarounds:**
+1. **Use wakeups instead of direct signals:** Wakeup-based workflows are retried by the poller after a claim expires,
+   so even if the transaction rolls back, the wakeup will be re-dispatched.
+2. **Use a separate connection pool for the registry:** If the registry has its own pool (not shared via `OperationSession`),
+   its writes commit independently of the workflow transaction, preserving the `Running` record even if the workflow rolls back.
+   This requires a pool size of at least 2 to avoid deadlocks.
+3. **Implement idempotent external effects:** Design external effects so that re-executing them is safe, allowing manual recovery
+   of interrupted workflows.
+
+The Doobie runtime does not have this issue because it uses `Transactor`, which creates a separate transaction for each registry operation.
