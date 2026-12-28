@@ -10,8 +10,12 @@ It stores events in a database table without maintaining any state in memory. Ea
 directly from the journal. This design results in higher latency but reduces memory usage.
 
 Unlike the Doobie runtime, which is database-agnostic via `Transactor`, this runtime is PostgreSQL-only and takes a
-`Resource[IO, Session[IO]]` as its connection source. All database access runs directly in `IO` — there is no effect
+`Resource[IO, Session[IO]]` as its connection source — typically a pool. All database access runs directly in `IO` — there is no effect
 lifting or transactor indirection.
+
+A workflow instance never holds a connection: every operation (`queryState`, `deliverSignal`, `wakeup`, …) leases a session from that resource
+for its duration and gives it back afterwards. Creating instances therefore does not consume connections, and a pool of size `N` is not exhausted
+by `N` handles.
 
 ## Usage
 
@@ -50,3 +54,4 @@ To understand why locking the workflow is important, consider the following scen
 To address this, workflows are locked, ensuring that only a single signal is processed at a time.
 The Skunk runtime acquires a transaction-level advisory lock (`pg_try_advisory_xact_lock`) within a session transaction,
 so the lock is released automatically when the transaction ends.
+Lock, event replay and all writes of one operation run inside that single transaction, on the session leased for the operation.

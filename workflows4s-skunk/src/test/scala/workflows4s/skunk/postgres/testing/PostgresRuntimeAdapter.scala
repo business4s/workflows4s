@@ -15,14 +15,14 @@ import workflows4s.wio.*
 type WorkflowId = String
 
 class PostgresRuntimeAdapter[Ctx <: WorkflowContext](
-    session: Resource[IO, Session[IO]],
+    sessions: Resource[IO, Session[IO]],
     eventCodec: ByteCodec[WCEvent[Ctx]],
     runSyncFn: [A] => IO[A] => A,
 )(using ev: LiftWorkflowEffect[Ctx, IO])
     extends TestRuntimeAdapter[IO, Ctx] {
 
   override protected val knockerUpper: RecordingKnockerUpper[IO] = new RecordingKnockerUpper[IO]
-  override val clock: TestClock                                 = TestClock()
+  override val clock: TestClock                                  = TestClock()
   override val registry: InMemoryWorkflowRegistry[IO]            = InMemoryWorkflowRegistry[IO](clock)
   override val engine: WorkflowInstanceEngine[IO, Ctx]           =
     WorkflowInstanceEngine.default(knockerUpper, registry, clock)
@@ -35,7 +35,7 @@ class PostgresRuntimeAdapter[Ctx <: WorkflowContext](
       state: WCState[Ctx],
   ): Actor = {
     val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using eventCodec)
-    val runtime = DatabaseRuntime.create(workflow, state, session, engine, storage, "test")
+    val runtime = DatabaseRuntime.create(workflow, state, sessions, engine, storage, "test")
     val id      = StringUtils.randomAlphanumericString(12)
 
     MappedWorkflowInstance(runSyncFn(runtime.createInstance(id)), [t] => (x: IO[t]) => runSyncFn(x))

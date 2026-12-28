@@ -4,8 +4,6 @@ import cats.effect.IO
 import cats.effect.kernel.Resource
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
-import org.typelevel.otel4s.metrics.MeterProvider
-import org.typelevel.otel4s.trace.TracerProvider
 import com.dimafeng.testcontainers.PostgreSQLContainer
 import com.dimafeng.testcontainers.scalatest.TestContainerForAll
 import org.scalatest.BeforeAndAfterAll
@@ -18,57 +16,50 @@ trait PostgresSuite extends TestContainerForAll with BeforeAndAfterAll { self: S
 
   override val containerDef: PostgreSQLContainer.Def = PostgreSQLContainer.Def()
 
-  // Built in afterContainersStart (host/port are only known then). The session is allocated once
-  // from this resource and shared by all tests; Resource.single would allocate a new connection per
-  // `use`, so we keep the allocated pair and release it in afterAll.
-  private var sessionResourceOpt: Option[Resource[IO, Session[IO]]] = None
-  private var allocatedOpt: Option[(Session[IO], IO[Unit])]         = None
+  private var containerOpt: Option[PostgreSQLContainer] = None
 
-  private def sessionResourceOrAbort: Resource[IO, Session[IO]] =
-    sessionResourceOpt.getOrElse(sys.error("PostgresSuite: session resource not initialized; container failed to start?"))
-
-  private def allocatedOrAbort: (Session[IO], IO[Unit]) =
-    allocatedOpt.getOrElse(sys.error("PostgresSuite: session not allocated; container failed to start?"))
-
-  /** Exposes the suite's shared session as a Resource. Note: `use` does not allocate a new connection —
-    * it borrows the session allocated once for the whole suite.
+  /** Session resource for the suite's container. Every `use` leases a connection and gives it back afterwards, so tests never hold a connection they
+    * do not need.
     */
   protected def sessionResource: Resource[IO, Session[IO]] =
-    Resource.make(IO.pure(allocatedOrAbort._1))(_ => allocatedOrAbort._2)
+    builder.single
+
+  /** Session resource backed by a pool of `max` connections. Use to verify that code under test does not exhaust the pool. */
+  protected def pooledSessionResource(max: Int): Resource[IO, Session[IO]] =
+    builder.pooled(max).flatMap(identity)
+
+  /** `Session.Builder` pointing at the running container. */
+  protected def builder: Session.Builder[IO] = {
+    given org.typelevel.otel4s.trace.TracerProvider[IO]  = org.typelevel.otel4s.trace.TracerProvider.noop[IO]
+    given org.typelevel.otel4s.metrics.MeterProvider[IO] = org.typelevel.otel4s.metrics.MeterProvider.noop[IO]
+    val pg                                               = containerOrAbort
+    Session
+      .Builder[IO]
+      .withHost(pg.host)
+      .withPort(pg.mappedPort(pg.exposedPorts.head))
+      .withDatabase(pg.username)
+      .withUserAndPassword(pg.username, pg.password)
+      .withSSL(skunk.SSL.None)
+      .withTypingStrategy(TypingStrategy.SearchPath)
+  }
+
+  private def containerOrAbort: PostgreSQLContainer =
+    containerOpt.getOrElse(sys.error("PostgresSuite: container not initialized; container failed to start?"))
 
   override def afterContainersStart(container: Containers): Unit = {
     super.afterContainersStart(container)
-    val pg = container.asInstanceOf[PostgreSQLContainer]
-    given org.typelevel.otel4s.trace.TracerProvider[IO] = TracerProvider.noop[IO]
-    given org.typelevel.otel4s.metrics.MeterProvider[IO] = MeterProvider.noop[IO]
-
-    sessionResourceOpt = Some(
-      Session
-        .Builder[IO]
-        .withHost(pg.host)
-        .withPort(pg.mappedPort(pg.exposedPorts.head))
-        .withDatabase(pg.username)
-        .withUserAndPassword(pg.username, pg.password)
-        .withSSL(skunk.SSL.None)
-        .withTypingStrategy(TypingStrategy.SearchPath)
-        .single
-    )
-    allocatedOpt = Some(sessionResourceOrAbort.allocated.unsafeRunSync())
+    containerOpt = Some(container.asInstanceOf[PostgreSQLContainer])
     createSchema.unsafeRunSync()
   }
 
   override def afterAll(): Unit = {
-    try allocatedOpt.foreach(_._2.unsafeRunSync())
-    finally {
-      sessionResourceOpt = None
-      allocatedOpt = None
-      super.afterAll()
-    }
+    containerOpt = None
+    super.afterAll()
   }
 
-  /** Runs the given function with the suite's shared session. The session is allocated once and released when the suite ends. */
-  def withSession[A](fa: Session[IO] => A): A =
-    fa(allocatedOrAbort._1)
+  /** Runs the given function with a session leased from [[sessionResource]]. */
+  def withSession[A](f: Session[IO] => IO[A]): IO[A] =
+    sessionResource.use(f)
 
   def createSchema: IO[Unit] = {
     val schemaSql         = scala.io.Source.fromResource("schema/postgres-schema.sql").mkString
@@ -79,8 +70,9 @@ trait PostgresSuite extends TestContainerForAll with BeforeAndAfterAll { self: S
       .filter(s => s.nonEmpty && !s.isBlank)
       .map(_.linesIterator.filter(l => !l.trim.startsWith("--")).mkString("\n").trim)
       .filter(_.nonEmpty)
-    val (session, _) = allocatedOrAbort
-    statements.toList.traverse_(stmt => session.execute(Fragment(List(Left(stmt)), sql"".encoder, sql"".origin).command).void)
+    withSession { session =>
+      statements.toList.traverse_(stmt => session.execute(Fragment(List(Left(stmt)), sql"".encoder, sql"".origin).command).void)
+    }
   }
 
 }

@@ -26,12 +26,12 @@ object SkunkExample {
     // doc_start
     val workflow: WIO.Initial                   = ???
     val initialState: State                     = ???
-    val session: Resource[IO, Session[IO]]      = ???
+    val sessions: Resource[IO, Session[IO]]     = ??? // typically a pool; lease per operation, never hold one in a handle
     val storage: WorkflowStorage[Event]         = ???
     val engine: WorkflowInstanceEngine[IO, Ctx] = ???
     val templateId                              = "my-workflow"
 
-    val runtime: DatabaseRuntime[Ctx]                      = DatabaseRuntime.create(workflow, initialState, session, engine, storage, templateId)
+    val runtime: DatabaseRuntime[Ctx]                      = DatabaseRuntime.create(workflow, initialState, sessions, engine, storage, templateId)
     val wfInstance: IO[WorkflowInstance[IO, WCState[Ctx]]] = runtime.createInstance("1")
     // doc_end
   }

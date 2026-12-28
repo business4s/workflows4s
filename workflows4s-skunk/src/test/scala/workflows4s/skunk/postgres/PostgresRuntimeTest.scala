@@ -2,6 +2,7 @@ package workflows4s.skunk.postgres
 
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
+import cats.syntax.all.*
 import org.scalatest.freespec.AnyFreeSpec
 import workflows4s.runtime.instanceengine.WorkflowInstanceEngine
 import workflows4s.skunk.DatabaseRuntime
@@ -27,17 +28,32 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
         .handleEvent((_, _) => State())
         .done
 
-      val storage          = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Event()))
-      val engine           = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
-      val runtime          = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow")
+      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Event()))
+      val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
+      val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow")
 
-      withSession { _ =>
-        for {
-          workflowInstance <- runtime.createInstance("1")
-          // this used to throw due to leaked LiftIO
-          _                <- workflowInstance.wakeup()
-        } yield ()
-      }
+      for {
+        workflowInstance <- runtime.createInstance("1")
+        // this used to throw due to leaked LiftIO
+        _                <- workflowInstance.wakeup()
+      } yield ()
+    }
+
+    "should not hold a session per created instance" in {
+      import TestCtx.*
+
+      val wio: WIO.Initial = WIO
+        .runIO[Any](_ => IO(Event()))
+        .handleEvent((_, _) => State())
+        .done
+
+      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Event()))
+      val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
+      // A pool of a single connection: creating more instances than the pool size must not exhaust the pool,
+      // because a handle never keeps its session.
+      val runtime = DatabaseRuntime.create(wio, State(), pooledSessionResource(1), engine, storage, "workflow")
+
+      (1 to 5).toList.traverse_(i => runtime.createInstance(s"$i").flatMap(_.wakeup()))
     }
   }
 

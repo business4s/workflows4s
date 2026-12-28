@@ -23,6 +23,9 @@ import scala.concurrent.duration.{DurationInt, FiniteDuration}
 /** Single postgres-backed table that powers the registry, knocker upper (wakeup poller), and workflow search. One row per workflow instance;
   * `wakeup_at` drives the poller. Use [[initialize]] as a `Resource` to start the poller.
   *
+  * The connection source is a `Resource[IO, Session[IO]]`, typically a pool. No session is held by the registry: every operation leases one for its
+  * duration and releases it afterwards.
+  *
   * Finished rows are deleted by default; pass `keepFinished = true` to retain them. Concurrent upserts are throttled by `updated_at` so a stale write
   * never overwrites a fresher one.
   */
@@ -34,13 +37,13 @@ trait PostgresWorkflowRegistry
 
   /** Workflows last seen `Running` that have not been updated for at least `notUpdatedFor`. Use to recover instances whose execution was interrupted.
     */
-  def getExecutingWorkflows(session: Session[IO], notUpdatedFor: FiniteDuration): fs2.Stream[IO, WorkflowInstanceId]
+  def getExecutingWorkflows(notUpdatedFor: FiniteDuration): fs2.Stream[IO, WorkflowInstanceId]
 }
 
 object PostgresWorkflowRegistry {
 
   def apply(
-      session: Session[IO],
+      sessions: Resource[IO, Session[IO]],
       tableName: String = "workflow_registry",
       pollInterval: FiniteDuration = 1.second,
       clock: Clock = Clock.systemUTC(),
@@ -48,10 +51,10 @@ object PostgresWorkflowRegistry {
       taggers: Map[String, WorkflowRegistry.Tagger[?]] = Map.empty,
       claimTimeout: FiniteDuration = 1.minute,
   ): IO[PostgresWorkflowRegistry] =
-    IO(new Impl(session, tableName, pollInterval, clock, keepFinished, taggers, claimTimeout))
+    IO(new Impl(sessions, tableName, pollInterval, clock, keepFinished, taggers, claimTimeout))
 
   private class Impl(
-      session: Session[IO],
+      sessions: Resource[IO, Session[IO]],
       tableName: String,
       pollInterval: FiniteDuration,
       clock: Clock,
@@ -67,7 +70,14 @@ object PostgresWorkflowRegistry {
 
     private def nowTs: OffsetDateTime = OffsetDateTime.ofInstant(Instant.now(clock), ZoneOffset.UTC)
 
-    override def upsertInstance(inst: ActiveWorkflow[?], executionStatus: ExecutionStatus): IO[Unit] = {
+    /** Runs `f` on a session leased from the pool; the session is returned when the operation finishes, fails, or is cancelled. */
+    private def withSession[T](f: Session[IO] => IO[T]): IO[T] =
+      sessions.use(f)
+
+    override def upsertInstance(inst: ActiveWorkflow[?], executionStatus: ExecutionStatus): IO[Unit] =
+      withSession(session => upsertInstanceOn(session, inst, executionStatus))
+
+    private def upsertInstanceOn(session: Session[IO], inst: ActiveWorkflow[?], executionStatus: ExecutionStatus): IO[Unit] = {
       val id       = inst.id
       val now      = nowTs
       val tagsJson = computeTagsJson(inst)
@@ -115,7 +125,10 @@ object PostgresWorkflowRegistry {
       }
     }
 
-    override def updateWakeup(id: WorkflowInstanceId, at: Option[Instant]): IO[Unit] = {
+    override def updateWakeup(id: WorkflowInstanceId, at: Option[Instant]): IO[Unit] =
+      withSession(session => updateWakeupOn(session, id, at))
+
+    private def updateWakeupOn(session: Session[IO], id: WorkflowInstanceId, at: Option[Instant]): IO[Unit] = {
       val now = nowTs
       at match {
         case Some(t) =>
@@ -147,55 +160,61 @@ object PostgresWorkflowRegistry {
     // WHERE skips rows with a live claim. `wakeup_at` is cleared only after the callback succeeds, so a dispatch that fails or dies mid-flight
     // (shutdown, fiber interrupt, callback error) is retried: on failure the claim is released eagerly, on process death it expires after
     // `claimTimeout` and the row becomes due again. Spurious re-deliveries are safe — waking a workflow with nothing due is a no-op.
-    private def dispatchDue(wakeUp: WorkflowInstanceId => IO[Unit]): IO[Unit] = {
-      val now            = Instant.now(clock)
-      val nowTs          = OffsetDateTime.ofInstant(now, ZoneOffset.UTC)
-      val claimExpiredTs = OffsetDateTime.ofInstant(now.minusMillis(claimTimeout.toMillis), ZoneOffset.UTC)
-      val q              = sql"""UPDATE $table SET wakeup_claimed_at = ${timestamptz}
-                                |WHERE wakeup_at IS NOT NULL AND wakeup_at <= ${timestamptz}
-                                |  AND (wakeup_claimed_at IS NULL OR wakeup_claimed_at <= ${timestamptz})
-                                |RETURNING template_id, instance_id, wakeup_at, wakeup_claimed_at""".stripMargin
-        .query(text *: text *: timestamptz *: timestamptz)
-      session
-        .stream(q)((nowTs, nowTs, claimExpiredTs), 512)
-        .compile
-        .toList
-        .flatMap(_.parTraverse_ { case (tpl, inst, dueAt, claimedAt) =>
-          val id = WorkflowInstanceId(tpl, inst)
-          (IO(logger.debug(s"Dispatching wakeup for $id")) *> wakeUp(id) *> completeDispatch(id, dueAt, claimedAt))
-            .handleErrorWith(err => IO(logger.error(s"Wakeup dispatch failed for $id, will retry", err)) *> releaseClaim(id, claimedAt))
-        })
-    }
+    // The claim query runs on its own leased session and is fully materialized before any callback runs: dispatching a wakeup may itself need a
+    // session, so holding one across the callbacks would deadlock a small pool.
+    private def dispatchDue(wakeUp: WorkflowInstanceId => IO[Unit]): IO[Unit] =
+      claimDueRows.flatMap(_.parTraverse_ { case (tpl, inst, dueAt, claimedAt) =>
+        val id = WorkflowInstanceId(tpl, inst)
+        (IO(logger.debug(s"Dispatching wakeup for $id")) *> wakeUp(id) *> completeDispatch(id, dueAt, claimedAt))
+          .handleErrorWith(err => IO(logger.error(s"Wakeup dispatch failed for $id, will retry", err)) *> releaseClaim(id, claimedAt))
+      })
+
+    private def claimDueRows: IO[List[(String, String, OffsetDateTime, OffsetDateTime)]] =
+      withSession { session =>
+        val now            = Instant.now(clock)
+        val nowTs          = OffsetDateTime.ofInstant(now, ZoneOffset.UTC)
+        val claimExpiredTs = OffsetDateTime.ofInstant(now.minusMillis(claimTimeout.toMillis), ZoneOffset.UTC)
+        val q              = sql"""UPDATE $table SET wakeup_claimed_at = ${timestamptz}
+                                  |WHERE wakeup_at IS NOT NULL AND wakeup_at <= ${timestamptz}
+                                  |  AND (wakeup_claimed_at IS NULL OR wakeup_claimed_at <= ${timestamptz})
+                                  |RETURNING template_id, instance_id, wakeup_at, wakeup_claimed_at""".stripMargin
+          .query(text *: text *: timestamptz *: timestamptz)
+        session.stream(q)((nowTs, nowTs, claimExpiredTs), 512).compile.toList
+      }
 
     // The guards on `wakeup_at` and `wakeup_claimed_at` make this a no-op if the callback (or anyone else) scheduled a new wakeup mid-dispatch.
     private def completeDispatch(id: WorkflowInstanceId, dueAt: OffsetDateTime, claimedAt: OffsetDateTime): IO[Unit] = {
       val c = sql"""UPDATE $table SET wakeup_at = ${optTs}, wakeup_claimed_at = ${optTs}
                    |WHERE template_id = ${text} AND instance_id = ${text}
                    |  AND wakeup_at = ${timestamptz} AND wakeup_claimed_at = ${timestamptz}""".stripMargin.command
-      session.execute(c)(None, None, id.templateId, id.instanceId, dueAt, claimedAt).void
+      withSession(_.execute(c)(None, None, id.templateId, id.instanceId, dueAt, claimedAt).void)
     }
 
     private def releaseClaim(id: WorkflowInstanceId, claimedAt: OffsetDateTime): IO[Unit] = {
       val c = sql"""UPDATE $table SET wakeup_claimed_at = ${optTs}
                    |WHERE template_id = ${text} AND instance_id = ${text}
                    |  AND wakeup_claimed_at = ${timestamptz}""".stripMargin.command
-      session
-        .execute(c)(None, id.templateId, id.instanceId, claimedAt)
-        .void
+      withSession(_.execute(c)(None, id.templateId, id.instanceId, claimedAt).void)
         .handleErrorWith(err => IO(logger.warn(s"Failed to release wakeup claim for $id, it will expire after $claimTimeout", err)))
     }
 
-    override def getExecutingWorkflows(session: Session[IO], notUpdatedFor: FiniteDuration): fs2.Stream[IO, WorkflowInstanceId] = {
+    override def getExecutingWorkflows(notUpdatedFor: FiniteDuration): fs2.Stream[IO, WorkflowInstanceId] = {
       val cutoffTime = OffsetDateTime.ofInstant(Instant.now(clock).minusMillis(notUpdatedFor.toMillis), ZoneOffset.UTC)
       val q          = sql"""SELECT template_id, instance_id
                             |FROM $table
                             |WHERE status = ${text} AND updated_at <= ${timestamptz}
                             |ORDER BY updated_at ASC, template_id ASC, instance_id ASC""".stripMargin
         .query(text *: text)
-      session.stream(q)((ExecutionStatus.Running.toString, cutoffTime), 512).map { case (tpl, inst) => WorkflowInstanceId(tpl, inst) }
+      fs2.Stream
+        .resource(sessions)
+        .flatMap(session => session.stream(q)((ExecutionStatus.Running.toString, cutoffTime), 512))
+        .map { case (tpl, inst) => WorkflowInstanceId(tpl, inst) }
     }
 
-    override def search(templateId: String, query: WorkflowSearch.Query): IO[List[WorkflowSearch.Result]] = {
+    override def search(templateId: String, query: WorkflowSearch.Query): IO[List[WorkflowSearch.Result]] =
+      withSession(session => searchOn(session, templateId, query))
+
+    private def searchOn(session: Session[IO], templateId: String, query: WorkflowSearch.Query): IO[List[WorkflowSearch.Result]] = {
       val whereFr  = buildWhere(templateId, query)
       val orderFr  = query.sort match {
         case Some(WorkflowSearch.SortBy.CreatedAsc)  => sql"ORDER BY created_at ASC"
@@ -223,7 +242,10 @@ object PostgresWorkflowRegistry {
       session.stream(q)(skunk.Void, 512).compile.toList.map(_.map(_.toResult))
     }
 
-    override def count(templateId: String, query: WorkflowSearch.Query): IO[Int] = {
+    override def count(templateId: String, query: WorkflowSearch.Query): IO[Int] =
+      withSession(session => countOn(session, templateId, query))
+
+    private def countOn(session: Session[IO], templateId: String, query: WorkflowSearch.Query): IO[Int] = {
       val whereFr = buildWhere(templateId, query)
       val q       = combineAll(sql"SELECT COUNT(*) FROM $table", sql" ", whereFr).query(int8)
       session.unique(q).map(_.toInt)
