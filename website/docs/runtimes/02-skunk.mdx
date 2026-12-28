@@ -1,0 +1,52 @@
+import SbtDependency from '@site/src/components/SbtDependency';
+
+# Skunk Database Runtime
+
+`DatabaseRuntime` from the `workflows4s-skunk` module provides the same event-sourcing model as the
+[Doobie-based runtime](02-database.mdx), but uses [Skunk](https://tpolecat.github.io/skunk/) — a native,
+non-blocking PostgreSQL client for cats-effect — instead of JDBC.
+
+It stores events in a database table without maintaining any state in memory. Each interaction with the runtime reads events
+directly from the journal. This design results in higher latency but reduces memory usage.
+
+Unlike the Doobie runtime, which is database-agnostic via `Transactor`, this runtime is PostgreSQL-only and takes a
+`Resource[IO, Session[IO]]` as its connection source. All database access runs directly in `IO` — there is no effect
+lifting or transactor indirection.
+
+## Usage
+
+Follow these steps to use the `DatabaseRuntime`. Detailed explanations are provided in the sections below:
+
+<SbtDependency moduleName={"workflows4s-skunk"}/>
+
+```scala file=./main/scala/workflows4s/example/docs/skunk/SkunkExample.scala start=doc_start end=doc_end
+```
+
+## Workflow Storage
+
+The runtime requires a database-specific component called `WorkflowStorage`.
+This component is responsible for storing and reading events as well as locking the workflow.
+
+Users are expected to implement custom storages that fit their needs.
+
+### Postgres Storage
+
+`PostgresWorkflowStorage` is a minimal, but fully functional storage relying on postgres advisory locks and assuming byte-based store.
+
+```scala file=./main/scala/workflows4s/example/docs/skunk/SkunkExample.scala start=doc_postgres_start end=doc_postgres_end
+```
+
+It requires the [migration](https://github.com/business4s/workflows4s/blob/main/workflows4s-skunk/src/main/resources/schema/postgres-schema.sql)
+to be applied to the database by the user.
+
+## Locking the Workflow
+
+To understand why locking the workflow is important, consider the following scenario:
+
+1. A workflow awaits two signals in parallel.
+2. Both signals arrive simultaneously.
+3. Only one path of the workflow can be followed.
+
+To address this, workflows are locked, ensuring that only a single signal is processed at a time.
+The Skunk runtime acquires a transaction-level advisory lock (`pg_try_advisory_xact_lock`) within a session transaction,
+so the lock is released automatically when the transaction ends.

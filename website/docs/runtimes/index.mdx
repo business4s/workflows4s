@@ -66,6 +66,24 @@ Below is an overview of the available runtimes, with their strengths and limitat
         </td>
     </tr>
     <tr>
+        <td><a href="skunk"><code>DatabaseRuntime (Skunk)</code></a></td>
+        <td>Same event-sourcing model as the Doobie runtime, but using Skunk, a native non-blocking PostgreSQL client. PostgreSQL only.</td>
+        <td>
+            <ul>
+                <li>Simplicity</li>
+                <li>Low memory footprint</li>
+                <li>Non-blocking, pure cats-effect stack</li>
+            </ul>
+        </td>
+        <td>
+            <ul>
+                <li>High throughput</li>
+                <li>Frequent state access</li>
+                <li>Non-PostgreSQL databases</li>
+            </ul>
+        </td>
+    </tr>
+    <tr>
         <td><a href="in-memory"><code>InMemoryConcurrentRuntime</code></a></td>
         <td>Fiber-safe, cancellation-safe. Uses cats-effect primitives (Ref, Semaphore). No persistence.</td>
         <td>

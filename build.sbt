@@ -32,6 +32,7 @@ lazy val `workflows4s` = (project in file("."))
     `workflows4s-pekko`,
     `workflows4s-example`,
     `workflows4s-doobie`,
+    `workflows4s-skunk`,
     `workflows4s-filesystem`,
     `workflows4s-quartz`,
     `workflows4s-web-ui`,
@@ -103,6 +104,19 @@ lazy val `workflows4s-doobie` = (project in file("workflows4s-doobie"))
       "com.dimafeng"  %% "testcontainers-scala-postgresql" % testcontainersScalaVersion % Test,
       "org.postgresql" % "postgresql"                      % "42.7.15"                  % Test,
       "org.xerial"     % "sqlite-jdbc"                     % "3.55.0.0"                 % Test,
+    ),
+  )
+  .dependsOn(`workflows4s-core` % "compile->compile;test->test")
+
+lazy val `workflows4s-skunk` = (project in file("workflows4s-skunk"))
+  .settings(commonSettings)
+  .settings(
+    libraryDependencies ++= Seq(
+      "org.tpolecat"  %% "skunk-core"                      % "2.0.0-RC3",
+      "io.circe"      %% "circe-parser"                    % circeVersion,
+      "com.dimafeng"  %% "testcontainers-scala-scalatest"  % testcontainersScalaVersion % Test,
+      "com.dimafeng"  %% "testcontainers-scala-postgresql" % testcontainersScalaVersion % Test,
+      "org.postgresql" % "postgresql"                      % "42.7.15"                  % Test,
     ),
   )
   .dependsOn(`workflows4s-core` % "compile->compile;test->test")
@@ -245,6 +259,7 @@ lazy val `workflows4s-example` = (project in file("workflows4s-example"))
     `workflows4s-bpmn`,
     `workflows4s-pekko`       % "compile->compile;test->test",
     `workflows4s-doobie`      % "compile->compile;test->test",
+    `workflows4s-skunk`,
     `workflows4s-filesystem`,
     `workflows4s-quartz`,
     `workflows4s-web-api-server`,
