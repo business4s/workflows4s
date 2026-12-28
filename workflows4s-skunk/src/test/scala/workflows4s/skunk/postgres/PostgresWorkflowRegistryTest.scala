@@ -158,10 +158,19 @@ class PostgresWorkflowRegistryTest extends AnyFreeSpec with PostgresSuite with M
             .unsafeRunSync()
 
           assert(attempts.get() >= 2)
-          val (wakeupSet, claimSet) =
-            withSession(_.unique(sql"SELECT wakeup_at IS NOT NULL, wakeup_claimed_at IS NOT NULL FROM workflow_registry WHERE instance_id = ${text}".query(bool ~ bool))(id.instanceId)).unsafeRunSync()
-          assert(wakeupSet === true)
-          assert(claimSet === false)
+          // The poller may claim the row again right after the failed dispatch released it, so poll
+          // until the claim is released instead of asserting a single snapshot (avoids a race in CI).
+          def pollClaimReleased(deadline: Long): Boolean = {
+            val (wakeupSet, claimSet) =
+              withSession(_.unique(sql"SELECT wakeup_at IS NOT NULL, wakeup_claimed_at IS NOT NULL FROM workflow_registry WHERE instance_id = ${text}".query(bool ~ bool))(id.instanceId)).unsafeRunSync()
+            if wakeupSet && !claimSet then true
+            else if System.currentTimeMillis() >= deadline then false
+            else {
+              Thread.sleep(50)
+              pollClaimReleased(deadline)
+            }
+          }
+          assert(pollClaimReleased(System.currentTimeMillis() + 5000) === true)
         }
       }
 

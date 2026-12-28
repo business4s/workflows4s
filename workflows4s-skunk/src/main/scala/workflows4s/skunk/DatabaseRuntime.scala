@@ -2,6 +2,7 @@ package workflows4s.skunk
 
 import cats.effect.IO
 import cats.effect.kernel.Resource
+import cats.effect.std.Semaphore
 import skunk.Session
 import workflows4s.runtime.instanceengine.WorkflowInstanceEngine
 import workflows4s.runtime.{WorkflowInstance, WorkflowInstanceId, WorkflowRuntime}
@@ -22,10 +23,16 @@ class DatabaseRuntime[Ctx <: WorkflowContext](
     val templateId: String,
 ) extends WorkflowRuntime[IO, Ctx] {
   override def createInstance(id: String): IO[WorkflowInstance[IO, WCState[Ctx]]] =
-    session.allocated.map { case (s, _) =>
-      val instanceId = WorkflowInstanceId(templateId, id)
-      new DbWorkflowInstance[Ctx](instanceId, ActiveWorkflow(instanceId, workflow, initialState), storage, engine, s)
+    sessionLock.flatMap { lock =>
+      session.allocated.map { case (s, _) =>
+        val instanceId = WorkflowInstanceId(templateId, id)
+        new DbWorkflowInstance[Ctx](instanceId, ActiveWorkflow(instanceId, workflow, initialState), storage, engine, s, lock)
+      }
     }
+
+  // Shared by all instances created from this runtime: a Skunk session does not allow nested
+  // transactions, so transactional blocks must be serialized per session.
+  private lazy val sessionLock: IO[Semaphore[IO]] = Semaphore[IO](1)
 }
 
 object DatabaseRuntime {
