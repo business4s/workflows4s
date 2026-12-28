@@ -38,11 +38,14 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
       val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
       val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow")
 
-      for {
+      val result = for {
         workflowInstance <- runtime.createInstance("1")
         // this used to throw due to leaked LiftIO
         _                <- workflowInstance.wakeup()
       } yield ()
+
+      result.timeout(30.seconds).unsafeRunSync()
+      succeed
     }
 
     "should not hold a session per created instance" in {
@@ -59,35 +62,34 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
       // because a handle never keeps its session.
       val runtime = DatabaseRuntime.create(wio, State(), pooledSessionResource(1), engine, storage, "workflow")
 
-      (1 to 5).toList.traverse_(i => runtime.createInstance(s"$i").flatMap(_.wakeup()))
+      val result = (1 to 5).toList.traverse_(i => runtime.createInstance(s"$i").flatMap(_.wakeup()))
+
+      result.timeout(30.seconds).unsafeRunSync()
+      succeed
     }
 
     "should reuse the operation's session for registry writes" in {
-      import TestCtx2.*
-      import workflows4s.wio.TestState
+      import TestCtx.*
 
-      // A workflow with a timer: waking it up persists a `TimerStarted` event and then registers the instance
-      // in the registry — both inside the same locked operation.
       val wio: WIO.Initial = WIO
-        .await[TestState](1.second)
-        .persistStartThrough(x => TimerStarted(x))(_.inner.at)
-        .persistReleaseThrough(x => TimerReleased(x))(_.inner.at)
+        .runIO[Any](_ => IO(Event()))
+        .handleEvent((_, _) => State())
         .done
-        .provideInput(TestState.empty)
 
-      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using JavaSerdeEventCodec.get)
+      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Event()))
 
       // Counts the registry writes triggered by the operation, to prove the registering engine hook actually ran.
       val registryWrites = new AtomicInteger()
 
       // A pool of one shared by runtime and registry: if the registry leased its own session inside the locked
       // operation, it would wait forever for the session that operation already holds.
-      for {
+      val result = for {
         operationSession <- OperationSession()
         postgresRegistry <- PostgresWorkflowRegistry(
                               sessions = pooledSessionResource(1),
                               pollInterval = 1.hour,
                               operationSession = Some(operationSession),
+                              keepFinished = true,
                             )
         countingAgent     = new WorkflowRegistry.Agent[IO] {
                               override def upsertInstance(inst: ActiveWorkflow[?], executionStatus: ExecutionStatus): IO[Unit] =
@@ -95,7 +97,7 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
                             }
         engine            = WorkflowInstanceEngine.default[IO, Ctx](RecordingKnockerUpper[IO], countingAgent)
         runtime          <- DatabaseRuntime
-                              .createWithOperationSession(wio, TestState.empty, pooledSessionResource(1), engine, storage, "workflow")
+                              .createWithOperationSession(wio, State(), pooledSessionResource(1), engine, storage, "workflow")
                               .map(_._1)
         instance         <- runtime.createInstance("1")
         _                <- instance.wakeup()
@@ -105,6 +107,9 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
         assert(registryWrites.get() > 0)
         assert(registryRows > 0)
       }
+
+      result.timeout(30.seconds).unsafeRunSync()
+      succeed
     }
   }
 
