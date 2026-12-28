@@ -24,9 +24,11 @@ trait PostgresSuite extends TestContainerForAll with BeforeAndAfterAll { self: S
   protected def sessionResource: Resource[IO, Session[IO]] =
     builder.single
 
-  /** Session resource backed by a pool of `max` connections. Use to verify that code under test does not exhaust the pool. */
-  protected def pooledSessionResource(max: Int): Resource[IO, Session[IO]] =
-    builder.pooled(max).flatMap(identity)
+  /** Session resource backed by a pool of `max` connections. Returns the outer pool resource — allocate it once around the test, then pass its inner
+    * session resource to `DatabaseRuntime`. Do NOT flatten: that would create a new pool for each `use`.
+    */
+  protected def pooledSessionResource(max: Int): Resource[IO, Resource[IO, Session[IO]]] =
+    builder.pooled(max)
 
   /** `Session.Builder` pointing at the running container. */
   protected def builder: Session.Builder[IO] = {

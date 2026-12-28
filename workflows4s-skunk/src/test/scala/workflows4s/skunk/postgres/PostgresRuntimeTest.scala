@@ -58,11 +58,14 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
 
       val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Event()))
       val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
-      // A pool of a single connection: creating more instances than the pool size must not exhaust the pool,
-      // because a handle never keeps its session.
-      val runtime = DatabaseRuntime.create(wio, State(), pooledSessionResource(1), engine, storage, "workflow")
 
-      val result = (1 to 5).toList.traverse_(i => runtime.createInstance(s"$i").flatMap(_.wakeup()))
+      // Allocate the pool once, then pass the inner session resource to the runtime.
+      val result = pooledSessionResource(1).use { sessionResource =>
+        // A pool of a single connection: creating more instances than the pool size must not exhaust the pool,
+        // because a handle never keeps its session.
+        val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow")
+        (1 to 5).toList.traverse_(i => runtime.createInstance(s"$i").flatMap(_.wakeup()))
+      }
 
       result.timeout(30.seconds).unsafeRunSync()
       succeed
@@ -81,31 +84,32 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
       // Counts the registry writes triggered by the operation, to prove the registering engine hook actually ran.
       val registryWrites = new AtomicInteger()
 
-      // A pool of one shared by runtime and registry: if the registry leased its own session inside the locked
-      // operation, it would wait forever for the session that operation already holds.
-      val result = for {
-        operationSession <- OperationSession()
-        postgresRegistry <- PostgresWorkflowRegistry(
-                              sessions = pooledSessionResource(1),
-                              pollInterval = 1.hour,
-                              operationSession = Some(operationSession),
-                              keepFinished = true,
-                            )
-        countingAgent     = new WorkflowRegistry.Agent[IO] {
-                              override def upsertInstance(inst: ActiveWorkflow[?], executionStatus: ExecutionStatus): IO[Unit] =
-                                IO(registryWrites.incrementAndGet()) *> postgresRegistry.upsertInstance(inst, executionStatus)
-                            }
-        engine            = WorkflowInstanceEngine.default[IO, Ctx](RecordingKnockerUpper[IO], countingAgent)
-        runtime          <- DatabaseRuntime
-                              .createWithOperationSession(wio, State(), pooledSessionResource(1), engine, storage, "workflow")
-                              .map(_._1)
-        instance         <- runtime.createInstance("1")
-        _                <- instance.wakeup()
-        registryRows     <- withSession(_.unique(sql"select count(*) from workflow_registry".query(int8)))
-      } yield {
-        // The registry hook ran inside the operation and wrote through the operation's session.
-        assert(registryWrites.get() > 0)
-        assert(registryRows > 0)
+      // Allocate the pool once, then share the inner session resource between runtime and registry.
+      val result = pooledSessionResource(1).use { sessionResource =>
+        for {
+          // Create one OperationSession shared by runtime and registry.
+          operationSession <- OperationSession()
+          postgresRegistry <- PostgresWorkflowRegistry(
+                                sessions = sessionResource,
+                                pollInterval = 1.hour,
+                                operationSession = Some(operationSession),
+                                keepFinished = true,
+                              )
+          countingAgent     = new WorkflowRegistry.Agent[IO] {
+                                override def upsertInstance(inst: ActiveWorkflow[?], executionStatus: ExecutionStatus): IO[Unit] =
+                                  IO(registryWrites.incrementAndGet()) *> postgresRegistry.upsertInstance(inst, executionStatus)
+                              }
+          engine            = WorkflowInstanceEngine.default[IO, Ctx](RecordingKnockerUpper[IO], countingAgent)
+          // Construct the runtime directly with the shared OperationSession.
+          runtime           = new DatabaseRuntime[Ctx](wio, State(), engine, sessionResource, storage, "workflow", operationSession)
+          instance         <- runtime.createInstance("1")
+          _                <- instance.wakeup()
+          registryRows     <- withSession(_.unique(sql"select count(*) from workflow_registry".query(int8)))
+        } yield {
+          // The registry hook ran inside the operation and wrote through the operation's session.
+          assert(registryWrites.get() > 0)
+          assert(registryRows > 0)
+        }
       }
 
       result.timeout(30.seconds).unsafeRunSync()
