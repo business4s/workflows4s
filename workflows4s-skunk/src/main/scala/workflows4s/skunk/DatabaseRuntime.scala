@@ -15,8 +15,8 @@ import workflows4s.wio.{ActiveWorkflow, WCEvent, WCState, WorkflowContext}
   * The connection source is a `Resource[IO, Session[IO]]`, typically a pool. A workflow instance holds no session: every operation leases one for its
   * duration and releases it afterwards, so creating instances does not consume connections.
   *
-  * Pass the same connection source to the registry and to the knocker upper the engine is built with: they share the runtime's [[OperationSession]], so
-  * their database writes join the session the instance operation already holds instead of leasing a second one. See
+  * Pass the same connection source to the registry and to the knocker upper the engine is built with: they share the runtime's [[OperationSession]],
+  * so their database writes join the session the instance operation already holds instead of leasing a second one. See
   * [[DatabaseRuntime.createWithOperationSession]] for the construction order that makes that wiring possible.
   */
 class DatabaseRuntime[Ctx <: WorkflowContext](

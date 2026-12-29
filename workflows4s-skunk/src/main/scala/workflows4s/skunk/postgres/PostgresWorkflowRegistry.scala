@@ -228,8 +228,7 @@ object PostgresWorkflowRegistry {
         // Read the clock when the stream runs, not when it is created: a stream that is retained and run later
         // would otherwise filter with an obsolete cutoff. Mirrors the Doobie runtime.
         .flatMap { session =>
-          fs2
-            .Stream
+          fs2.Stream
             .eval(IO.delay(OffsetDateTime.ofInstant(Instant.now(clock).minusMillis(notUpdatedFor.toMillis), ZoneOffset.UTC)))
             .flatMap(cutoffTime => session.stream(q)((ExecutionStatus.Running.toString, cutoffTime), 512))
         }

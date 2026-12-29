@@ -113,7 +113,9 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
           // The event is rolled back with the failed transaction, so the operation must fail instead of looking successful.
           outcome          <- instance.wakeup().attempt
           persisted        <-
-            withSession(_.unique(sql"select count(*) from workflow_journal where template_id = ${skunk.codec.all.text}".query(int8))("swallowed-hook-error"))
+            withSession(
+              _.unique(sql"select count(*) from workflow_journal where template_id = ${skunk.codec.all.text}".query(int8))("swallowed-hook-error"),
+            )
         } yield {
           assert(outcome.isLeft, s"expected a failure, got $outcome")
           assert(persisted == 0, s"expected the rolled back event to be gone, found $persisted")
@@ -195,8 +197,8 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
     type Effect = cats.effect.IO
     sealed trait Event
     case class State()
-    case class Done() extends Event
-    case class TimerStarted(at: Instant) extends Event
+    case class Done()                     extends Event
+    case class TimerStarted(at: Instant)  extends Event
     case class TimerReleased(at: Instant) extends Event
   }
 

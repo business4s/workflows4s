@@ -162,7 +162,7 @@ class PostgresWorkflowRegistryTest extends AnyFreeSpec with PostgresSuite with M
 
         // The callback should have been retried at least once (poller runs every 100ms, we sleep 500ms)
         assert(attempts.get() >= 2)
-        
+
         // Verify the row still exists and wakeup is still set (not cleared by a successful dispatch)
         val wakeupSet = withSession(
           _.unique(sql"SELECT wakeup_at IS NOT NULL FROM workflow_registry WHERE instance_id = ${text}".query(bool))(id.instanceId),

@@ -25,9 +25,9 @@ class OperationSession private (local: IOLocal[Option[Lease]]) {
 
   /** Runs `f` on the session leased for the current operation and on the transaction that lease owns.
     *
-    * If the operation already leased one — because it is nested inside another operation of the same fiber, or because another participant of the same
-    * connection source started it — that session and transaction are reused. A nested operation therefore never acquires a second transaction: Skunk
-    * rejects that, and the nested work is rolled back together with the outer operation anyway.
+    * If the operation already leased one — because it is nested inside another operation of the same fiber, or because another participant of the
+    * same connection source started it — that session and transaction are reused. A nested operation therefore never acquires a second transaction:
+    * Skunk rejects that, and the nested work is rolled back together with the outer operation anyway.
     *
     * Otherwise a session is leased from `sessions`, a transaction is opened on it, and both are released when the operation completes, fails, or is
     * cancelled. A call that arrives after the owning operation released its lease — for example from a timer fiber that inherited the fiber-local
@@ -35,7 +35,7 @@ class OperationSession private (local: IOLocal[Option[Lease]]) {
     */
   def use[T](sessions: Resource[IO, Session[IO]])(f: (Session[IO], Transaction[IO]) => IO[T]): IO[T] =
     local.get.flatMap {
-      case Some(lease) => lease.isValid.flatMap(if (_) f(lease.session, lease.transaction) else leaseNew(sessions)(f))
+      case Some(lease) => lease.isValid.flatMap(if _ then f(lease.session, lease.transaction) else leaseNew(sessions)(f))
       case None        => leaseNew(sessions)(f)
     }
 
@@ -59,6 +59,6 @@ class OperationSession private (local: IOLocal[Option[Lease]]) {
   * operation's session after the operation returned it to the pool. Every lease owns a fresh flag, so a session that the pool hands to somebody else
   * later cannot be mistaken for a live lease.
   */
-private[skunk] final class Lease private[skunk] (val session: Session[IO], val transaction: Transaction[IO], valid: Ref[IO, Boolean]) {
+final private[skunk] class Lease private[skunk] (val session: Session[IO], val transaction: Transaction[IO], valid: Ref[IO, Boolean]) {
   private[skunk] def isValid: IO[Boolean] = valid.get
 }
