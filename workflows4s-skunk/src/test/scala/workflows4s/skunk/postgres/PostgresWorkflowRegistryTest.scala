@@ -82,6 +82,22 @@ class PostgresWorkflowRegistryTest extends AnyFreeSpec with PostgresSuite with M
         assert(workflows === List(id1))
       }
 
+      "should read the cutoff when the stream runs, not when it is created" in {
+        val clock    = TestClock()
+        val registry = PostgresWorkflowRegistry(sessions = sessionResource, clock = clock).unsafeRunSync()
+
+        val id = WorkflowInstanceId("tpl", "inst-cutoff")
+        registry.upsertInstance(dummyAW(id), ExecutionStatus.Running).unsafeRunSync()
+
+        // Built while the clock still excludes the row ...
+        val due = registry.getExecutingWorkflows(notUpdatedFor = 1.minute)
+
+        // ... but run later, after the row has aged past the cutoff.
+        clock.advanceBy(2.minute)
+
+        assert(due.compile.toList.unsafeRunSync() === List(id))
+      }
+
       "should separate ids by type" in {
         val clock    = TestClock()
         val registry = PostgresWorkflowRegistry(sessions = sessionResource, clock = clock).unsafeRunSync()

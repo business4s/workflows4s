@@ -15,8 +15,9 @@ import workflows4s.wio.{ActiveWorkflow, WCEvent, WCState, WorkflowContext}
   * The connection source is a `Resource[IO, Session[IO]]`, typically a pool. A workflow instance holds no session: every operation leases one for its
   * duration and releases it afterwards, so creating instances does not consume connections.
   *
-  * Pass the same connection source to the registry and knocker upper used by the engine: they share the runtime's [[OperationSession]], so their
-  * database writes join the session the instance operation already holds instead of leasing a second one.
+  * Pass the same connection source to the registry and to the knocker upper the engine is built with: they share the runtime's [[OperationSession]], so
+  * their database writes join the session the instance operation already holds instead of leasing a second one. See
+  * [[DatabaseRuntime.createWithOperationSession]] for the construction order that makes that wiring possible.
   */
 class DatabaseRuntime[Ctx <: WorkflowContext](
     val workflow: Initial[Ctx],
@@ -39,8 +40,21 @@ class DatabaseRuntime[Ctx <: WorkflowContext](
 object DatabaseRuntime {
 
   /** Creates a runtime whose operations lease sessions from `sessions`. The returned [[OperationSession]] is shared with every instance of this
-    * runtime; pass it to the registry and knocker upper that share the same connection source, so their writes reuse the session of the running
+    * runtime; pass it to the registry and the knocker upper that share the same connection source, so their writes reuse the session of the running
     * operation.
+    *
+    * The engine is passed in ready-built, so this cannot build the sharing arrangement itself: a registering engine needs its registry during
+    * construction, and that registry needs the same scope. Create the scope first and wire the participants yourself, then use the constructor
+    * directly:
+    *
+    * {{{
+    * for {
+    *   operationSession <- OperationSession()
+    *   registry         <- PostgresWorkflowRegistry(sessions = sessions, operationSession = Some(operationSession))
+    *   engine            = WorkflowInstanceEngine.default[IO, Ctx](knockerUpper, registry)
+    *   runtime           = new DatabaseRuntime[Ctx](workflow, initialState, engine, sessions, storage, templateId, operationSession)
+    * } yield runtime
+    * }}}
     */
   def createWithOperationSession[Ctx <: WorkflowContext](
       workflow: Initial[Ctx],

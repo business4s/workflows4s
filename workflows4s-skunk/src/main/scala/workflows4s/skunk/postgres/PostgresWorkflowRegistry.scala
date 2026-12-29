@@ -91,7 +91,7 @@ object PostgresWorkflowRegistry {
       * write in that operation's transaction and avoids leasing a second session, which would deadlock a pool of size one.
       */
     private def withSession[T](f: Session[IO] => IO[T]): IO[T] =
-      operationSessionOpt.fold(sessions.use(f))(_.use(sessions)(f))
+      operationSessionOpt.fold(sessions.use(f))(_.use(sessions)((session, _) => f(session)))
 
     override def upsertInstance(inst: ActiveWorkflow[?], executionStatus: ExecutionStatus): IO[Unit] =
       withSession(session => upsertInstanceOn(session, inst, executionStatus))
@@ -218,15 +218,21 @@ object PostgresWorkflowRegistry {
     }
 
     override def getExecutingWorkflows(notUpdatedFor: FiniteDuration): fs2.Stream[IO, WorkflowInstanceId] = {
-      val cutoffTime = OffsetDateTime.ofInstant(Instant.now(clock).minusMillis(notUpdatedFor.toMillis), ZoneOffset.UTC)
-      val q          = sql"""SELECT template_id, instance_id
-                            |FROM $table
-                            |WHERE status = ${text} AND updated_at <= ${timestamptz}
-                            |ORDER BY updated_at ASC, template_id ASC, instance_id ASC""".stripMargin
+      val q = sql"""SELECT template_id, instance_id
+                   |FROM $table
+                   |WHERE status = ${text} AND updated_at <= ${timestamptz}
+                   |ORDER BY updated_at ASC, template_id ASC, instance_id ASC""".stripMargin
         .query(text *: text)
       fs2.Stream
         .resource(sessions)
-        .flatMap(session => session.stream(q)((ExecutionStatus.Running.toString, cutoffTime), 512))
+        // Read the clock when the stream runs, not when it is created: a stream that is retained and run later
+        // would otherwise filter with an obsolete cutoff. Mirrors the Doobie runtime.
+        .flatMap { session =>
+          fs2
+            .Stream
+            .eval(IO.delay(OffsetDateTime.ofInstant(Instant.now(clock).minusMillis(notUpdatedFor.toMillis), ZoneOffset.UTC)))
+            .flatMap(cutoffTime => session.stream(q)((ExecutionStatus.Running.toString, cutoffTime), 512))
+        }
         .map { case (tpl, inst) => WorkflowInstanceId(tpl, inst) }
     }
 

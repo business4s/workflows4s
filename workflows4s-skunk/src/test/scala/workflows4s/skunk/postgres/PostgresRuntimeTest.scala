@@ -8,8 +8,10 @@ import skunk.*
 import skunk.codec.all.int8
 import skunk.implicits.*
 import workflows4s.runtime.instanceengine.WorkflowInstanceEngine
-import workflows4s.runtime.registry.WorkflowRegistry
+import workflows4s.runtime.registry.{InMemoryWorkflowRegistry, WorkflowRegistry}
 import workflows4s.runtime.registry.WorkflowRegistry.ExecutionStatus
+import workflows4s.runtime.wakeup.KnockerUpper
+import workflows4s.runtime.WorkflowInstanceId
 import workflows4s.skunk.{DatabaseRuntime, OperationSession}
 import workflows4s.skunk.postgres.testing.{JavaSerdeEventCodec, PostgresRuntimeAdapter, PostgresSuite}
 import workflows4s.testing.{RecordingKnockerUpper, WorkflowRuntimeTest}
@@ -17,6 +19,7 @@ import workflows4s.testing.matrix.*
 import workflows4s.testing.matrix.LiftToIO.given
 import workflows4s.wio.{ActiveWorkflow, TestCtx2, WCEvent, WorkflowContext}
 
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.DurationInt
 import scala.util.Try
@@ -30,11 +33,11 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
       import TestCtx.*
 
       val wio: WIO.Initial = WIO
-        .runIO[Any](_ => IO.sleep(1.second) *> IO(Event()))
+        .runIO[Any](_ => IO.sleep(1.second) *> IO(Done()))
         .handleEvent((_, _) => State())
         .done
 
-      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Event()))
+      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Done()))
       val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
       val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow")
 
@@ -52,11 +55,11 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
       import TestCtx.*
 
       val wio: WIO.Initial = WIO
-        .runIO[Any](_ => IO(Event()))
+        .runIO[Any](_ => IO(Done()))
         .handleEvent((_, _) => State())
         .done
 
-      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Event()))
+      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Done()))
       val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
 
       // Allocate the pool once, then pass the inner session resource to the runtime.
@@ -71,15 +74,65 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
       succeed
     }
 
+    "should not report success when a swallowed hook error failed the transaction" in {
+      import TestCtx.*
+
+      // A timer transition moves `wakeupAt`, so WakingWorkflowInstanceEngine registers the wakeup through the
+      // knocker upper while the runtime holds the operation's session.
+      val timer = WIO
+        .await[State](java.time.Duration.ofSeconds(1))
+        .persistStartThrough(x => TimerStarted(x.at))(_.at)
+        .persistReleaseThrough(x => TimerReleased(x.at))(_.at)
+        .done
+
+      val wio: WIO.Initial = WIO
+        .runIO[Any](_ => IO(Done()))
+        .handleEvent((_, _) => State())
+        .done
+        .>>>(timer)
+
+      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Done()))
+
+      // Pool of one, with an in-memory registry so that only the wakeup participant talks to the database.
+      // Its registration fails with a real database error, which aborts the shared transaction — and
+      // WakingWorkflowInstanceEngine logs that error and continues.
+      val result = pooledSessionResource(1).use { sessionResource =>
+        for {
+          operationSession <- OperationSession()
+          failingKnocker    = new KnockerUpper.Agent[IO] {
+                                override def updateWakeup(id: WorkflowInstanceId, at: Option[Instant]): IO[Unit] =
+                                  operationSession.use(sessionResource) { (session, _) =>
+                                    session.execute(sql"select * from no_such_table_xyz".query(int8)).void
+                                  }
+                              }
+          registry          = new InMemoryWorkflowRegistry[IO]()
+          engine            = WorkflowInstanceEngine.default[IO, Ctx](failingKnocker, registry)
+          // A dedicated template, so this test does not replay events other tests left in the shared journal.
+          runtime           = new DatabaseRuntime[Ctx](wio, State(), engine, sessionResource, storage, "swallowed-hook-error", operationSession)
+          instance         <- runtime.createInstance("1")
+          // The event is rolled back with the failed transaction, so the operation must fail instead of looking successful.
+          outcome          <- instance.wakeup().attempt
+          persisted        <-
+            withSession(_.unique(sql"select count(*) from workflow_journal where template_id = ${skunk.codec.all.text}".query(int8))("swallowed-hook-error"))
+        } yield {
+          assert(outcome.isLeft, s"expected a failure, got $outcome")
+          assert(persisted == 0, s"expected the rolled back event to be gone, found $persisted")
+        }
+      }
+
+      result.timeout(30.seconds).unsafeRunSync()
+      succeed
+    }
+
     "should reuse the operation's session for registry writes" in {
       import TestCtx.*
 
       val wio: WIO.Initial = WIO
-        .runIO[Any](_ => IO(Event()))
+        .runIO[Any](_ => IO(Done()))
         .handleEvent((_, _) => State())
         .done
 
-      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Event()))
+      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Done()))
 
       // Counts the registry writes triggered by the operation, to prove the registering engine hook actually ran.
       val registryWrites = new AtomicInteger()
@@ -140,8 +193,11 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
 
   object TestCtx extends WorkflowContext {
     type Effect = cats.effect.IO
+    sealed trait Event
     case class State()
-    case class Event()
+    case class Done() extends Event
+    case class TimerStarted(at: Instant) extends Event
+    case class TimerReleased(at: Instant) extends Event
   }
 
   def noopCodec[E](evt: E) = new workflows4s.skunk.ByteCodec[E] {

@@ -18,10 +18,31 @@ for its duration and gives it back afterwards. Creating instances therefore does
 by `N` handles.
 
 Within one operation the leased session is reused everywhere: lock, event replay, event persistence, and database-backed engine hooks.
-If the engine's registry is a `PostgresWorkflowRegistry` that shares the same connection source, pass the runtime's `OperationSession` to it
-(see `DatabaseRuntime.createWithOperationSession`) so its writes join the operation's session instead of leasing a second one.
-This keeps an operation in a single transaction — a persisted event is rolled back together with the operation if a later step fails —
-and lets the whole operation run on a pool of size one.
+Every participant that shares the connection source must therefore receive the runtime's `OperationSession` (see
+`DatabaseRuntime.createWithOperationSession`) — the engine's `PostgresWorkflowRegistry`, and, separately, the knocker upper the engine is
+built with if that is another `PostgresWorkflowRegistry`. Each of those writes otherwise leases a second session while the workflow operation
+still holds the first one, which blocks on a pool of size one.
+
+An operation and everything nested inside it run in a single transaction on that one session, so a later failure rolls the persisted event back
+too. If a database error is swallowed inside the operation — `WakingWorkflowInstanceEngine` logs a failing `updateWakeup` and continues — the
+operation fails with `WorkflowOperationFailed` rather than reporting a success whose event was rolled back.
+
+## Wiring the operation session
+
+`DatabaseRuntime.createWithOperationSession` needs the engine as an argument but hands out the `OperationSession` only afterwards, so it cannot
+build the sharing arrangement itself: a registering engine needs its registry during construction, and that registry needs the same scope.
+Create the scope first and pass it to every participant:
+
+```scala
+for {
+  operationSession <- OperationSession()
+  registry         <- PostgresWorkflowRegistry(sessions = sessions, operationSession = Some(operationSession))
+  engine            = WorkflowInstanceEngine.default[IO, Ctx](knockerUpper, registry)
+  runtime           = new DatabaseRuntime[Ctx](workflow, initialState, engine, sessions, storage, templateId, operationSession)
+  instance         <- runtime.createInstance("1")
+  _                <- instance.wakeup()
+} yield instance
+```
 
 ## Usage
 
@@ -64,12 +85,13 @@ Lock, event replay and all writes of one operation run inside that single transa
 
 ## Timer-Based Wakeups
 
-The Skunk runtime uses a fiber-local (`IOLocal`) to pass the leased session through an operation.
-This works well for the built-in PostgreSQL poller (`PostgresWorkflowRegistry.initialize`), which releases its claim session before forking callbacks.
+The Skunk runtime passes the leased session through an operation via a fiber-local (`IOLocal`). Cats Effect copies fiber-local values into child
+fibers, so a fiber that an operation starts inherits the session of that operation — including after the operation has released it. The runtime
+therefore tracks the lease lifetime and makes such a late call lease a fresh session instead of reusing the released one, at the cost of an extra
+connection.
 
-However, if you use a timer-based wakeup mechanism like `SleepingKnockerUpper` that starts a new fiber from inside a workflow operation,
-that fiber will inherit the `IOLocal` value—including the session—even after the parent operation releases it.
-This can lead to the timer fiber using a closed or already-released connection.
+That only holds as long as the callback goes back through the same `OperationSession`. A timer-based wakeup mechanism such as `SleepingKnockerUpper`
+that talks to the database on its own connection can still run into a session that is gone.
 
 **Recommendation:** Use the PostgreSQL poller (`PostgresWorkflowRegistry.initialize`) for production deployments.
 It is designed to work safely with the Skunk runtime's session management.
@@ -79,9 +101,12 @@ acquires its own session explicitly rather than relying on the inherited `IOLoca
 
 ## Registry Transaction Semantics
 
-When the registry shares its `OperationSession` with the runtime (via `DatabaseRuntime.createWithOperationSession`),
-registry writes join the workflow's transaction. This means a `Running` status written before an external effect is committed
-only if the entire workflow transaction succeeds.
+When the registry shares its `OperationSession` with the runtime, registry writes join the workflow's transaction.
+A `Running` status written before an external effect is therefore committed only if the entire workflow transaction succeeds.
+
+An operation is a single transaction, including when it is nested: an operation started from inside another one on the same
+`OperationSession` joins the outer transaction instead of opening its own, because Skunk rejects a second transaction on a session that is
+already inside one. The nested work is committed or rolled back together with the outer operation.
 
 **Implication for direct signals:** If a workflow receives a direct signal (not a wakeup) and performs an external effect
 (e.g., an HTTP call) before the transaction commits, and the transaction then rolls back, the external effect remains but the
