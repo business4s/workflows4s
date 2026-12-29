@@ -86,18 +86,24 @@ Lock, event replay and all writes of one operation run inside that single transa
 ## Timer-Based Wakeups
 
 The Skunk runtime passes the leased session through an operation via a fiber-local (`IOLocal`). Cats Effect copies fiber-local values into child
-fibers, so a fiber that an operation starts inherits the session of that operation — including after the operation has released it. The runtime
-therefore tracks the lease lifetime and makes such a late call lease a fresh session instead of reusing the released one, at the cost of an extra
-connection.
+fibers, so a fiber that an operation starts inherits that operation's lease.
 
-That only holds as long as the callback goes back through the same `OperationSession`. A timer-based wakeup mechanism such as `SleepingKnockerUpper`
-that talks to the database on its own connection can still run into a session that is gone.
+`OperationSession` decides what a participant gets on entry, based on whether the inherited lease is still held:
+
+- A call that runs **during** the owning operation reuses that operation's session and its transaction.
+- A call that runs **after** the owning operation released its lease leases a fresh session, instead of using one that is already back in the pool.
+
+This covers a callback that reaches the database through `OperationSession` — the standard runtime wakeup callback does. It is not general
+child-fiber safety: a callback that has already taken the inherited lease is not revalidated while it runs, so one that outlives its operation is
+not protected by the entry-time check. A callback that leases directly from the connection source likewise never joins the operation's transaction —
+it gets its own lease and its own connection.
 
 **Recommendation:** Use the PostgreSQL poller (`PostgresWorkflowRegistry.initialize`) for production deployments.
 It is designed to work safely with the Skunk runtime's session management.
 
-If you must use `SleepingKnockerUpper` or a similar timer-based mechanism with the Skunk runtime, ensure that the wakeup callback
-acquires its own session explicitly rather than relying on the inherited `IOLocal` value.
+If you use `SleepingKnockerUpper` or a similar timer-based mechanism, note that it does not touch the database itself: it runs the callback you
+give it. Whether that callback joins or replaces the operation's session therefore depends on how the callback reaches the database, as described
+above.
 
 ## Registry Transaction Semantics
 
