@@ -1,7 +1,7 @@
 package workflows4s.skunk.postgres
 
 import cats.effect.IO
-import cats.effect.kernel.Resource
+import cats.effect.kernel.{Deferred, Resource}
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
 import org.scalatest.freespec.AnyFreeSpec
@@ -13,7 +13,7 @@ import workflows4s.runtime.registry.{InMemoryWorkflowRegistry, WorkflowRegistry}
 import workflows4s.runtime.registry.WorkflowRegistry.ExecutionStatus
 import workflows4s.runtime.wakeup.KnockerUpper
 import workflows4s.runtime.WorkflowInstanceId
-import workflows4s.skunk.{DatabaseRuntime, OperationSession}
+import workflows4s.skunk.{DatabaseRuntime, DbWorkflowInstance, OperationSession, WorkflowStorage}
 import workflows4s.skunk.postgres.testing.{JavaSerdeEventCodec, PostgresRuntimeAdapter, PostgresSuite, ZioTaskSupport}
 import workflows4s.testing.{RecordingKnockerUpper, WorkflowRuntimeTest}
 import workflows4s.testing.matrix.*
@@ -173,6 +173,45 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
       succeed
     }
 
+    "should lock the instance when an event is written without an operation" in {
+      import TestCtx.*
+
+      val wio: WIO.Initial = WIO
+        .runIO[Any](_ => IO(Done()))
+        .handleEvent((_, _) => State())
+        .done
+
+      val storage = PostgresWorkflowStorage[IO, WCEvent[Ctx]]()(using noopCodec(Done()))
+      val id      = WorkflowInstanceId("unlocked-write", "1")
+
+      // An event written by a callback that inherited a lease and outlives its operation runs in a transaction of its own. It still has to hold the
+      // instance lock: one without it can be appended to by another operation of the same instance at the same time.
+      val result: IO[(Option[Throwable], Long)] = pooledSessionResource(2).use { sessions =>
+        val instance = new LateWriteInstance(id, ActiveWorkflow(id, wio, State()), storage, sessions)
+
+        for {
+          lockHeld  <- Deferred[IO, Unit]
+          release   <- Deferred[IO, Unit]
+          // Another transaction holds the instance lock, the way a concurrent operation on the same instance does.
+          holder    <- sessions
+                         .use(session => session.transaction.use(_ => storage.lockWorkflow(session, id) *> lockHeld.complete(()) *> release.get))
+                         .start
+          _         <- lockHeld.get
+          outcome   <- instance.writeWithoutOperation(Done()).attempt
+          _         <- release.complete(())
+          _         <- holder.join.void
+          persisted <- withSession(
+                         _.unique(sql"select count(*) from workflow_journal where template_id = ${skunk.codec.all.text}".query(int8))(id.templateId),
+                       )
+        } yield (outcome.swap.toOption, persisted)
+      }
+
+      val (failure, persisted) = result.timeout(30.seconds).unsafeRunSync()
+      // Without the lock of the operation, the write would have gone through next to the holder; it has to fail instead and leave nothing behind.
+      assert(failure.isDefined, s"expected the write to fail while the instance is locked, got $failure")
+      assert(persisted == 0, s"expected no persisted event, found $persisted")
+    }
+
     "should work for a schema-qualified table name" in {
       import TestCtx.*
 
@@ -249,6 +288,27 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
     given org.typelevel.otel4s.trace.TracerProvider[zio.Task]  = org.typelevel.otel4s.trace.TracerProvider.noop[zio.Task]
     given org.typelevel.otel4s.metrics.MeterProvider[zio.Task] = org.typelevel.otel4s.metrics.MeterProvider.noop[zio.Task]
     builderFor[zio.Task].single
+  }
+
+  /** An instance whose event can be written without an operation running, the way a callback does once the operation whose lease it inherited is
+    * over.
+    */
+  private class LateWriteInstance(
+      instanceId: WorkflowInstanceId,
+      activeWorkflow: ActiveWorkflow[TestCtx.Ctx],
+      journal: WorkflowStorage[IO, WCEvent[TestCtx.Ctx]],
+      source: Resource[IO, Session[IO]],
+  ) extends DbWorkflowInstance[IO, TestCtx.Ctx](
+        instanceId,
+        activeWorkflow,
+        journal,
+        WorkflowInstanceEngine.basic[IO, TestCtx.Ctx](),
+        source,
+        operationSession,
+      ) {
+
+    def writeWithoutOperation(event: TestCtx.Done): IO[Unit] = persistEvent(event)
+
   }
 
   object TestCtx extends WorkflowContext {

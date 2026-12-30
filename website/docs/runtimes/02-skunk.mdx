@@ -72,8 +72,10 @@ Users are expected to implement custom storages that fit their needs.
 ```scala file=./main/scala/workflows4s/example/docs/skunk/SkunkExample.scala start=doc_postgres_start end=doc_postgres_end
 ```
 
-It requires the [migration](https://github.com/business4s/workflows4s/blob/main/workflows4s-skunk/src/main/resources/schema/postgres-schema.sql)
-to be applied to the database by the user.
+It requires the [journal migration](https://github.com/business4s/workflows4s/blob/main/workflows4s-skunk/src/main/resources/schema/postgres-schema.sql)
+to be applied to the database by the user. Using `PostgresWorkflowRegistry` on top — the wiring example above does — needs the
+[registry migration](https://github.com/business4s/workflows4s/blob/main/workflows4s-skunk/src/main/resources/schema/postgres-workflow-registry-schema.sql)
+as well: it creates `workflow_registry`, which the runtime never touches but the registry does.
 
 ## Locking the Workflow
 
@@ -88,6 +90,10 @@ The Skunk runtime acquires a transaction-level advisory lock (`pg_try_advisory_x
 so the lock is released automatically when the transaction ends.
 Lock, event replay and all writes of one operation run inside that single transaction, on the session leased for the operation.
 
+An event write takes that lock itself, so it also holds it when no operation is running: a callback that inherited a lease and writes after the
+operation owning it is over gets a session of its own, and the write locks the instance there too. Re-acquiring a lock the same transaction already
+holds is a no-op in Postgres, so writes inside an operation are unaffected.
+
 ## Timer-Based Wakeups
 
 The Skunk runtime passes the leased session through an operation via a fiber-local (`IOLocal`). Cats Effect copies fiber-local values into child
@@ -100,8 +106,10 @@ fibers, so a fiber that an operation starts inherits that operation's lease.
 
 This covers a callback that reaches the database through `OperationSession` — the standard runtime wakeup callback does. It is not general
 child-fiber safety: a callback that has already taken the inherited lease is not revalidated while it runs, so one that outlives its operation is
-not protected by the entry-time check. A callback that leases directly from the connection source likewise never joins the operation's transaction —
-it gets its own lease and its own connection.
+not protected by the entry-time check. Event writes are safe in that window nonetheless, because an instance takes the lock for every write
+([&ldquo;Locking the Workflow&rdquo;](#locking-the-workflow)); what is not covered is a participant that writes without going through the instance,
+such as a registry update — that commits in its own transaction, outside the operation's. A callback that leases directly from the connection source
+likewise never joins the operation's transaction: it gets its own lease and its own connection.
 
 **Recommendation:** Use the PostgreSQL poller (`PostgresWorkflowRegistry.initialize`) for production deployments.
 It is designed to work safely with the Skunk runtime's session management.

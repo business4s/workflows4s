@@ -46,7 +46,13 @@ class DbWorkflowInstance[F[_], Ctx <: WorkflowContext](
     }
 
   override protected def persistEvent(event: WCEvent[Ctx]): F[Unit] =
-    withSession(session => storage.saveEvent(session, id, event))
+    withSession { session =>
+      // Take the instance lock for the write. Inside an operation this re-acquires the lock the operation already holds on the same transaction,
+      // which Postgres allows; outside one it locks for itself, so an event never lands in a transaction that another operation can race with.
+      // That case is not hypothetical: a callback that inherits the lease of an operation and keeps writing after that operation has ended finds
+      // its lease invalid, and the transaction opened for it would otherwise be unlocked — letting two operations append to one instance at once.
+      storage.lockWorkflow(session, id) *> storage.saveEvent(session, id, event)
+    }
 
   override protected def updateState(newState: ActiveWorkflow[Ctx]): F[Unit] = Monad[F].unit
 
