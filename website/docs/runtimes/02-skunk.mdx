@@ -1,0 +1,165 @@
+import SbtDependency from '@site/src/components/SbtDependency';
+
+# Skunk Database Runtime
+
+`DatabaseRuntime` from the `workflows4s-skunk` module provides the same event-sourcing model as the
+[Doobie-based runtime](02-database.mdx), but uses [Skunk](https://tpolecat.github.io/skunk/) — a native,
+non-blocking PostgreSQL client for cats-effect — instead of JDBC.
+
+It stores events in a database table without maintaining any state in memory. Each interaction with the runtime reads events
+directly from the journal. This design results in higher latency but reduces memory usage.
+
+Unlike the Doobie runtime, which is database-agnostic via `Transactor`, this runtime is PostgreSQL-only and takes a
+`Resource[F, Session[F]]` as its connection source — typically a pool. Database access runs directly in the runtime's effect — there is no effect
+lifting or transactor indirection.
+
+The runtime itself is effect-polymorphic, like the Doobie one: `F` needs nothing but `Concurrent`. The one thing that is effect-specific is the session
+handover: it publishes the lease of the running operation in a per-fiber slot (`FiberLocal`), and cats-effect ships fiber-locals for `IO` only. This
+module therefore ships `OperationSession` for `IO`, and any other effect can plug one in — see
+[Effects beyond `IO`](#effects-beyond-io).
+
+A workflow instance never holds a connection: every operation (`queryState`, `deliverSignal`, `wakeup`, …) leases a session from that resource
+for its duration and gives it back afterwards. Creating instances therefore does not consume connections, and a pool of size `N` is not exhausted
+by `N` handles.
+
+Within one operation the leased session is reused everywhere: lock, event replay, event persistence, and database-backed engine hooks.
+Every participant that shares the connection source must therefore receive the runtime's `OperationSession` (see
+`DatabaseRuntime.createWithOperationSession`) — the engine's `PostgresWorkflowRegistry`, and, separately, the knocker upper the engine is
+built with if that is another `PostgresWorkflowRegistry`. Each of those writes otherwise leases a second session while the workflow operation
+still holds the first one, which blocks on a pool of size one.
+
+An operation and everything nested inside it run in a single transaction on that one session, so a later failure rolls the persisted event back
+too. If a database error is swallowed inside the operation — `WakingWorkflowInstanceEngine` logs a failing `updateWakeup` and continues — the
+operation fails with `WorkflowOperationFailed` rather than reporting a success whose event was rolled back.
+
+## Wiring the operation session
+
+`DatabaseRuntime.createWithOperationSession` needs the engine as an argument but hands out the `OperationSession` only afterwards, so it cannot
+build the sharing arrangement itself: a registering engine needs its registry during construction, and that registry needs the same scope.
+Create the scope first and pass it to every participant:
+
+```scala
+for {
+  operationSession <- OperationSession()
+  registry         <- PostgresWorkflowRegistry(sessions = sessions, operationSession = Some(operationSession))
+  engine            = WorkflowInstanceEngine.default[IO, Ctx](knockerUpper, registry)
+  runtime           = new DatabaseRuntime[IO, Ctx](workflow, initialState, engine, sessions, storage, templateId, operationSession)
+  instance         <- runtime.createInstance("1")
+  _                <- instance.wakeup()
+} yield instance
+```
+
+## Usage
+
+Follow these steps to use the `DatabaseRuntime`. Detailed explanations are provided in the sections below:
+
+<SbtDependency moduleName={"workflows4s-skunk"}/>
+
+```scala file=./main/scala/workflows4s/example/docs/skunk/SkunkExample.scala start=doc_start end=doc_end
+```
+
+## Workflow Storage
+
+The runtime requires a database-specific component called `WorkflowStorage`.
+This component is responsible for storing and reading events as well as locking the workflow.
+
+Users are expected to implement custom storages that fit their needs.
+
+### Postgres Storage
+
+`PostgresWorkflowStorage` is a minimal, but fully functional storage relying on postgres advisory locks and assuming byte-based store.
+
+```scala file=./main/scala/workflows4s/example/docs/skunk/SkunkExample.scala start=doc_postgres_start end=doc_postgres_end
+```
+
+It requires the [journal migration](https://github.com/business4s/workflows4s/blob/main/workflows4s-skunk/src/main/resources/schema/postgres-schema.sql)
+to be applied to the database by the user. Using `PostgresWorkflowRegistry` on top — the wiring example above does — needs the
+[registry migration](https://github.com/business4s/workflows4s/blob/main/workflows4s-skunk/src/main/resources/schema/postgres-workflow-registry-schema.sql)
+as well: it creates `workflow_registry`, which the runtime never touches but the registry does.
+
+## Locking the Workflow
+
+To understand why locking the workflow is important, consider the following scenario:
+
+1. A workflow awaits two signals in parallel.
+2. Both signals arrive simultaneously.
+3. Only one path of the workflow can be followed.
+
+To address this, workflows are locked, ensuring that only a single signal is processed at a time.
+The Skunk runtime acquires a transaction-level advisory lock (`pg_try_advisory_xact_lock`) within a session transaction,
+so the lock is released automatically when the transaction ends.
+Lock, event replay and all writes of one operation run inside that single transaction, on the session leased for the operation.
+
+An event write takes that lock itself, so it also holds it when no operation is running: a callback that inherited a lease and writes after the
+operation owning it is over gets a session of its own, and the write locks the instance there too. Re-acquiring a lock the same transaction already
+holds is a no-op in Postgres, so writes inside an operation are unaffected.
+
+## Timer-Based Wakeups
+
+The Skunk runtime passes the leased session through an operation via a fiber-local (`IOLocal`). Cats Effect copies fiber-local values into child
+fibers, so a fiber that an operation starts inherits that operation's lease.
+
+`OperationSession` decides what a participant gets on entry, based on whether the inherited lease is still held:
+
+- A call that runs **during** the owning operation reuses that operation's session and its transaction.
+- A call that runs **after** the owning operation released its lease leases a fresh session, instead of using one that is already back in the pool.
+
+This covers a callback that reaches the database through `OperationSession` — the standard runtime wakeup callback does. It is not general
+child-fiber safety: a callback that has already taken the inherited lease is not revalidated while it runs, so one that outlives its operation is
+not protected by the entry-time check. Event writes are safe in that window nonetheless, because an instance takes the lock for every write
+([&ldquo;Locking the Workflow&rdquo;](#locking-the-workflow)); what is not covered is a participant that writes without going through the instance,
+such as a registry update — that commits in its own transaction, outside the operation's. A callback that leases directly from the connection source
+likewise never joins the operation's transaction: it gets its own lease and its own connection.
+
+**Recommendation:** Use the PostgreSQL poller (`PostgresWorkflowRegistry.initialize`) for production deployments.
+It is designed to work safely with the Skunk runtime's session management.
+
+If you use `SleepingKnockerUpper` or a similar timer-based mechanism, note that it does not touch the database itself: it runs the callback you
+give it. Whether that callback joins or replaces the operation's session therefore depends on how the callback reaches the database, as described
+above.
+
+## Effects beyond `IO`
+
+Runtime, workflow instance and `WorkflowStorage` are effect-polymorphic: they need nothing but `Concurrent` (the storage only `MonadThrow`), and
+nothing in them is `IO`. Effect-specific is the session handover — it publishes the lease of the running operation in a per-fiber `FiberLocal` slot,
+and cats-effect ships fiber-locals for `IO` only.
+
+For `IO` that is `OperationSession()`. For another effect, supply a slot and build the handover from it:
+
+```scala
+// Whatever primitive the effect has for per-fiber values
+given slot: FiberLocal[MyEffect, Option[Lease[MyEffect]]] = ???
+
+val operationSession: OperationSession[MyEffect] = OperationSession.fiberLocal(slot)
+```
+
+The slot has to keep fibers apart: a fiber must never read the lease another fiber published. Inheriting the value into forked fibers is optional — a
+slot that inherits (`IOLocal`, a ZIO `FiberRef`) lets work a forked fiber runs inside an operation join that operation's transaction, a slot that does
+not lets the fork lease a session of its own, which on a small pool waits for the connection the operation holds.
+
+A `Session[F]` still needs the type classes Skunk asks for — `Temporal`, `Network`, `Console` and the OpenTelemetry providers — so this only gets you
+as far as your effect and its instances allow. The test suite runs the runtime in `ZIO Task` this way.
+
+## Registry Transaction Semantics
+
+When the registry shares its `OperationSession` with the runtime, registry writes join the workflow's transaction.
+A `Running` status written before an external effect is therefore committed only if the entire workflow transaction succeeds.
+
+An operation is a single transaction, including when it is nested: an operation started from inside another one on the same
+`OperationSession` joins the outer transaction instead of opening its own, because Skunk rejects a second transaction on a session that is
+already inside one. The nested work is committed or rolled back together with the outer operation.
+
+**Implication for direct signals:** If a workflow receives a direct signal (not a wakeup) and performs an external effect
+(e.g., an HTTP call) before the transaction commits, and the transaction then rolls back, the external effect remains but the
+registry record is lost. The workflow becomes invisible to `getExecutingWorkflows` and cannot be recovered automatically.
+
+**Workarounds:**
+1. **Use wakeups instead of direct signals:** Wakeup-based workflows are retried by the poller after a claim expires,
+   so even if the transaction rolls back, the wakeup will be re-dispatched.
+2. **Use a separate connection pool for the registry:** If the registry has its own pool (not shared via `OperationSession`),
+   its writes commit independently of the workflow transaction, preserving the `Running` record even if the workflow rolls back.
+   This requires a pool size of at least 2 to avoid deadlocks.
+3. **Implement idempotent external effects:** Design external effects so that re-executing them is safe, allowing manual recovery
+   of interrupted workflows.
+
+The Doobie runtime does not have this issue because it uses `Transactor`, which creates a separate transaction for each registry operation.
