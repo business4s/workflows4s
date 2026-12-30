@@ -1,6 +1,7 @@
 package workflows4s.skunk.postgres
 
 import cats.effect.IO
+import cats.effect.kernel.Resource
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
 import org.scalatest.freespec.AnyFreeSpec
@@ -13,11 +14,12 @@ import workflows4s.runtime.registry.WorkflowRegistry.ExecutionStatus
 import workflows4s.runtime.wakeup.KnockerUpper
 import workflows4s.runtime.WorkflowInstanceId
 import workflows4s.skunk.{DatabaseRuntime, OperationSession}
-import workflows4s.skunk.postgres.testing.{JavaSerdeEventCodec, PostgresRuntimeAdapter, PostgresSuite}
+import workflows4s.skunk.postgres.testing.{JavaSerdeEventCodec, PostgresRuntimeAdapter, PostgresSuite, ZioTaskSupport}
 import workflows4s.testing.{RecordingKnockerUpper, WorkflowRuntimeTest}
 import workflows4s.testing.matrix.*
 import workflows4s.testing.matrix.LiftToIO.given
 import workflows4s.wio.{ActiveWorkflow, TestCtx2, WCEvent, WorkflowContext}
+import zio.interop.catz.*
 
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,9 +39,9 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
         .handleEvent((_, _) => State())
         .done
 
-      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Done()))
+      val storage = PostgresWorkflowStorage[IO, WCEvent[Ctx]]()(using noopCodec(Done()))
       val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
-      val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow")
+      val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow", operationSession)
 
       val result = for {
         workflowInstance <- runtime.createInstance("1")
@@ -59,14 +61,14 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
         .handleEvent((_, _) => State())
         .done
 
-      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Done()))
+      val storage = PostgresWorkflowStorage[IO, WCEvent[Ctx]]()(using noopCodec(Done()))
       val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
 
       // Allocate the pool once, then pass the inner session resource to the runtime.
       val result = pooledSessionResource(1).use { sessionResource =>
         // A pool of a single connection: creating more instances than the pool size must not exhaust the pool,
         // because a handle never keeps its session.
-        val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow")
+        val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow", operationSession)
         (1 to 5).toList.traverse_(i => runtime.createInstance(s"$i").flatMap(_.wakeup()))
       }
 
@@ -91,7 +93,7 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
         .done
         .>>>(timer)
 
-      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Done()))
+      val storage = PostgresWorkflowStorage[IO, WCEvent[Ctx]]()(using noopCodec(Done()))
 
       // Pool of one, with an in-memory registry so that only the wakeup participant talks to the database.
       // Its registration fails with a real database error, which aborts the shared transaction — and
@@ -108,7 +110,7 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
           registry          = new InMemoryWorkflowRegistry[IO]()
           engine            = WorkflowInstanceEngine.default[IO, Ctx](failingKnocker, registry)
           // A dedicated template, so this test does not replay events other tests left in the shared journal.
-          runtime           = new DatabaseRuntime[Ctx](wio, State(), engine, sessionResource, storage, "swallowed-hook-error", operationSession)
+          runtime           = new DatabaseRuntime[IO, Ctx](wio, State(), engine, sessionResource, storage, "swallowed-hook-error", operationSession)
           instance         <- runtime.createInstance("1")
           // The event is rolled back with the failed transaction, so the operation must fail instead of looking successful.
           outcome          <- instance.wakeup().attempt
@@ -134,7 +136,7 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
         .handleEvent((_, _) => State())
         .done
 
-      val storage = PostgresWorkflowStorage[WCEvent[Ctx]]()(using noopCodec(Done()))
+      val storage = PostgresWorkflowStorage[IO, WCEvent[Ctx]]()(using noopCodec(Done()))
 
       // Counts the registry writes triggered by the operation, to prove the registering engine hook actually ran.
       val registryWrites = new AtomicInteger()
@@ -156,7 +158,7 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
                               }
           engine            = WorkflowInstanceEngine.default[IO, Ctx](RecordingKnockerUpper[IO], countingAgent)
           // Construct the runtime directly with the shared OperationSession.
-          runtime           = new DatabaseRuntime[Ctx](wio, State(), engine, sessionResource, storage, "workflow", operationSession)
+          runtime           = new DatabaseRuntime[IO, Ctx](wio, State(), engine, sessionResource, storage, "workflow", operationSession)
           instance         <- runtime.createInstance("1")
           _                <- instance.wakeup()
           registryRows     <- withSession(_.unique(sql"select count(*) from workflow_registry".query(int8)))
@@ -188,9 +190,9 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
         .handleEvent((_, _) => State())
         .done
 
-      val storage = PostgresWorkflowStorage[WCEvent[Ctx]](tableName = "reporting.workflow_journal")(using noopCodec(Done()))
+      val storage = PostgresWorkflowStorage[IO, WCEvent[Ctx]](tableName = "reporting.workflow_journal")(using noopCodec(Done()))
       val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
-      val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow")
+      val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow", operationSession)
 
       val result = for {
         workflowInstance <- runtime.createInstance("1")
@@ -207,22 +209,46 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
   private val ioRunSync: [A] => IO[A] => A = [A] => (fa: IO[A]) => fa.unsafeRunSync()
 
   "generic tests" - {
-    workflowTests(new PostgresRuntimeAdapter[TestCtx2.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync))
+    workflowTests(new PostgresRuntimeAdapter[IO, TestCtx2.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync, operationSession))
   }
 
   "effect matrix" - {
     "IO" - {
-      matrixTests(TestCtxIO)(new PostgresRuntimeAdapter[TestCtxIO.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync))
+      matrixTests(TestCtxIO)(new PostgresRuntimeAdapter[IO, TestCtxIO.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync, operationSession))
     }
     "Try" - {
-      matrixTests(TestCtxTry)(new PostgresRuntimeAdapter[TestCtxTry.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync))
+      matrixTests(TestCtxTry)(new PostgresRuntimeAdapter[IO, TestCtxTry.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync, operationSession))
     }
     "Either" - {
-      matrixTests(TestCtxEither)(new PostgresRuntimeAdapter[TestCtxEither.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync))
+      matrixTests(TestCtxEither)(
+        new PostgresRuntimeAdapter[IO, TestCtxEither.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync, operationSession),
+      )
     }
     "Function0" - {
-      matrixTests(TestCtxThunk)(new PostgresRuntimeAdapter[TestCtxThunk.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync))
+      matrixTests(TestCtxThunk)(
+        new PostgresRuntimeAdapter[IO, TestCtxThunk.Ctx](sessionResource, JavaSerdeEventCodec.get, ioRunSync, operationSession),
+      )
     }
+    "ZIO Task" - {
+      // The runtime is effect-polymorphic; this is the proof that it actually runs in an effect other than IO.
+      val rt = zio.Runtime.default
+      matrixTests(TestCtxZIO)(
+        new PostgresRuntimeAdapter[zio.Task, TestCtxZIO.Ctx](
+          taskSessionResource,
+          JavaSerdeEventCodec.get,
+          [A] => (fa: zio.Task[A]) => zio.Unsafe.unsafe { implicit unsafe => rt.unsafe.run(fa).getOrThrow() },
+          ZioTaskSupport.operationSession,
+        ),
+      )
+    }
+  }
+
+  /** Sessions for the `ZIO Task` run: a pool of one, like the `IO` one above. */
+  private def taskSessionResource: Resource[zio.Task, skunk.Session[zio.Task]] = {
+    import ZioTaskSupport.{taskConsole, taskNetwork}
+    given org.typelevel.otel4s.trace.TracerProvider[zio.Task]  = org.typelevel.otel4s.trace.TracerProvider.noop[zio.Task]
+    given org.typelevel.otel4s.metrics.MeterProvider[zio.Task] = org.typelevel.otel4s.metrics.MeterProvider.noop[zio.Task]
+    builderFor[zio.Task].single
   }
 
   object TestCtx extends WorkflowContext {

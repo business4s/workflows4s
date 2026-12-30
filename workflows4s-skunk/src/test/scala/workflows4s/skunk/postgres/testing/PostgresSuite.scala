@@ -11,6 +11,7 @@ import org.scalatest.Suite
 import skunk.*
 import skunk.Session
 import skunk.implicits.*
+import workflows4s.skunk.OperationSession
 
 trait PostgresSuite extends TestContainerForAll with BeforeAndAfterAll { self: Suite =>
 
@@ -30,17 +31,39 @@ trait PostgresSuite extends TestContainerForAll with BeforeAndAfterAll { self: S
   protected def pooledSessionResource(max: Int): Resource[IO, Resource[IO, Session[IO]]] =
     builder.pooled(max)
 
+  /** The operation session a runtime under test hands out its sessions through. One per suite is enough: it only ever carries the lease of the
+    * operation that is currently running, so several runtimes and tests can share it.
+    */
+  protected lazy val operationSession: OperationSession[IO] = OperationSession().unsafeRunSync()
+
+  /** Host, port and credentials of the running container. */
+  protected def containerCoordinates: (String, Int, String, String) = {
+    val pg = containerOrAbort
+    (pg.host, pg.mappedPort(pg.exposedPorts.head), pg.username, pg.password)
+  }
+
   /** `Session.Builder` pointing at the running container. */
   protected def builder: Session.Builder[IO] = {
     given org.typelevel.otel4s.trace.TracerProvider[IO]  = org.typelevel.otel4s.trace.TracerProvider.noop[IO]
     given org.typelevel.otel4s.metrics.MeterProvider[IO] = org.typelevel.otel4s.metrics.MeterProvider.noop[IO]
-    val pg                                               = containerOrAbort
+    builderFor[IO]
+  }
+
+  /** A `Session.Builder` for any effect, pointing at the running container. */
+  protected def builderFor[F[_]](using
+      temporal: cats.effect.kernel.Temporal[F],
+      tracer: org.typelevel.otel4s.trace.TracerProvider[F],
+      meters: org.typelevel.otel4s.metrics.MeterProvider[F],
+      network: fs2.io.net.Network[F],
+      console: cats.effect.std.Console[F],
+  ): Session.Builder[F] = {
+    val (host, port, user, password) = containerCoordinates
     Session
-      .Builder[IO]
-      .withHost(pg.host)
-      .withPort(pg.mappedPort(pg.exposedPorts.head))
-      .withDatabase(pg.username)
-      .withUserAndPassword(pg.username, pg.password)
+      .Builder[F]
+      .withHost(host)
+      .withPort(port)
+      .withDatabase(user)
+      .withUserAndPassword(user, password)
       .withSSL(skunk.SSL.None)
       .withTypingStrategy(TypingStrategy.SearchPath)
   }

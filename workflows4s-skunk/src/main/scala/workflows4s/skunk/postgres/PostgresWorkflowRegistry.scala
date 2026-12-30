@@ -46,7 +46,7 @@ trait PostgresWorkflowRegistry
   def sessions: Resource[IO, Session[IO]]
 
   /** The operation session this registry participates in, if it shares its connection source with a Skunk `DatabaseRuntime`. */
-  def operationSession: Option[OperationSession]
+  def operationSession: Option[OperationSession[IO]]
 }
 
 object PostgresWorkflowRegistry {
@@ -59,7 +59,7 @@ object PostgresWorkflowRegistry {
       keepFinished: Boolean = false,
       taggers: Map[String, WorkflowRegistry.Tagger[?]] = Map.empty,
       claimTimeout: FiniteDuration = 1.minute,
-      operationSession: Option[OperationSession] = None,
+      operationSession: Option[OperationSession[IO]] = None,
   ): IO[PostgresWorkflowRegistry] =
     IO(new Impl(sessions, tableName, pollInterval, clock, keepFinished, taggers, claimTimeout, operationSession))
 
@@ -71,11 +71,11 @@ object PostgresWorkflowRegistry {
       keepFinished: Boolean,
       taggers: Map[String, WorkflowRegistry.Tagger[?]],
       claimTimeout: FiniteDuration,
-      operationSessionOpt: Option[OperationSession],
+      operationSessionOpt: Option[OperationSession[IO]],
   ) extends PostgresWorkflowRegistry
       with StrictLogging {
 
-    override val operationSession: Option[OperationSession] = operationSessionOpt
+    override val operationSession: Option[OperationSession[IO]] = operationSessionOpt
 
     // Rendered by RelationName so that schema-qualified names such as "reporting.workflow_registry" keep working;
     // the `#$relationName` interpolation embeds the result as a literal instead of quoting the whole string as one

@@ -1,8 +1,8 @@
 package workflows4s.skunk
 
+import cats.syntax.all.*
 import cats.Monad
-import cats.effect.IO
-import cats.effect.kernel.Resource
+import cats.effect.kernel.{Concurrent, Resource}
 import com.typesafe.scalalogging.StrictLogging
 import skunk.{Session, Transaction}
 import skunk.data.TransactionStatus
@@ -18,24 +18,25 @@ import workflows4s.wio.*
   * registry or wakeup updates — reuses that one session and its transaction. That keeps an operation in a single transaction: an event written by
   * `persistEvent` is rolled back together with the operation if a later step fails.
   */
-class DbWorkflowInstance[Ctx <: WorkflowContext](
+class DbWorkflowInstance[F[_], Ctx <: WorkflowContext](
     val id: WorkflowInstanceId,
     baseWorkflow: ActiveWorkflow[Ctx],
-    storage: WorkflowStorage[WCEvent[Ctx]],
-    fEngine: WorkflowInstanceEngine[IO, Ctx],
-    sessions: Resource[IO, Session[IO]],
-    operationSession: OperationSession,
-) extends WorkflowInstanceBase[IO, Ctx]
+    storage: WorkflowStorage[F, WCEvent[Ctx]],
+    fEngine: WorkflowInstanceEngine[F, Ctx],
+    sessions: Resource[F, Session[F]],
+    operationSession: OperationSession[F],
+)(using F: Concurrent[F])
+    extends WorkflowInstanceBase[F, Ctx]
     with StrictLogging {
 
-  override protected given fMonad: Monad[IO] = Monad[IO]
+  override protected given fMonad: Monad[F] = F
 
-  override protected val engine: WorkflowInstanceEngine[IO, Ctx] = fEngine
+  override protected val engine: WorkflowInstanceEngine[F, Ctx] = fEngine
 
-  private def withSession[T](f: Session[IO] => IO[T]): IO[T] =
+  private def withSession[T](f: Session[F] => F[T]): F[T] =
     operationSession.use(sessions)((session, _) => f(session))
 
-  override protected def getWorkflow: IO[ActiveWorkflow[Ctx]] =
+  override protected def getWorkflow: F[ActiveWorkflow[Ctx]] =
     withSession { session =>
       storage
         .getEvents(session, id)
@@ -44,12 +45,12 @@ class DbWorkflowInstance[Ctx <: WorkflowContext](
         .lastOrError
     }
 
-  override protected def persistEvent(event: WCEvent[Ctx]): IO[Unit] =
+  override protected def persistEvent(event: WCEvent[Ctx]): F[Unit] =
     withSession(session => storage.saveEvent(session, id, event))
 
-  override protected def updateState(newState: ActiveWorkflow[Ctx]): IO[Unit] = Monad[IO].unit
+  override protected def updateState(newState: ActiveWorkflow[Ctx]): F[Unit] = Monad[F].unit
 
-  override protected def lockState[T](update: ActiveWorkflow[Ctx] => IO[T]): IO[T] =
+  override protected def lockState[T](update: ActiveWorkflow[Ctx] => F[T]): F[T] =
     // Lock, replay and all writes of one operation run in a single transaction on the session [[OperationSession]] leases
     // for us. The transaction-level advisory lock is released together with that transaction, i.e. before the session
     // goes back to the pool.
@@ -64,8 +65,8 @@ class DbWorkflowInstance[Ctx <: WorkflowContext](
   // Engine hooks are allowed to swallow a database error — `WakingWorkflowInstanceEngine` logs a failing `updateWakeup`
   // and continues. The swallowed error still leaves the transaction in the failed state, so the commit that follows is
   // replaced by a rollback and the caller would see a success although the event never reached the database. Fail instead.
-  private def ensurePersisted(transaction: Transaction[IO]): IO[Unit] =
-    transaction.status.flatMap(status => IO.raiseWhen(status == TransactionStatus.Failed)(WorkflowOperationFailed(id)))
+  private def ensurePersisted(transaction: Transaction[F]): F[Unit] =
+    transaction.status.flatMap(status => if status == TransactionStatus.Failed then F.raiseError(WorkflowOperationFailed(id)) else F.unit)
 
 }
 

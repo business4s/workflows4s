@@ -10,8 +10,13 @@ It stores events in a database table without maintaining any state in memory. Ea
 directly from the journal. This design results in higher latency but reduces memory usage.
 
 Unlike the Doobie runtime, which is database-agnostic via `Transactor`, this runtime is PostgreSQL-only and takes a
-`Resource[IO, Session[IO]]` as its connection source — typically a pool. All database access runs directly in `IO` — there is no effect
+`Resource[F, Session[F]]` as its connection source — typically a pool. Database access runs directly in the runtime's effect — there is no effect
 lifting or transactor indirection.
+
+The runtime itself is effect-polymorphic, like the Doobie one: `F` needs nothing but `Concurrent`. The one thing that is effect-specific is the session
+handover: it publishes the lease of the running operation in a per-fiber slot (`FiberLocal`), and cats-effect ships fiber-locals for `IO` only. This
+module therefore ships `OperationSession` for `IO`, and any other effect can plug one in — see
+[Effects beyond `IO`](#effects-beyond-io).
 
 A workflow instance never holds a connection: every operation (`queryState`, `deliverSignal`, `wakeup`, …) leases a session from that resource
 for its duration and gives it back afterwards. Creating instances therefore does not consume connections, and a pool of size `N` is not exhausted
@@ -38,7 +43,7 @@ for {
   operationSession <- OperationSession()
   registry         <- PostgresWorkflowRegistry(sessions = sessions, operationSession = Some(operationSession))
   engine            = WorkflowInstanceEngine.default[IO, Ctx](knockerUpper, registry)
-  runtime           = new DatabaseRuntime[Ctx](workflow, initialState, engine, sessions, storage, templateId, operationSession)
+  runtime           = new DatabaseRuntime[IO, Ctx](workflow, initialState, engine, sessions, storage, templateId, operationSession)
   instance         <- runtime.createInstance("1")
   _                <- instance.wakeup()
 } yield instance
@@ -104,6 +109,28 @@ It is designed to work safely with the Skunk runtime's session management.
 If you use `SleepingKnockerUpper` or a similar timer-based mechanism, note that it does not touch the database itself: it runs the callback you
 give it. Whether that callback joins or replaces the operation's session therefore depends on how the callback reaches the database, as described
 above.
+
+## Effects beyond `IO`
+
+Runtime, workflow instance and `WorkflowStorage` are effect-polymorphic: they need nothing but `Concurrent` (the storage only `MonadThrow`), and
+nothing in them is `IO`. Effect-specific is the session handover — it publishes the lease of the running operation in a per-fiber `FiberLocal` slot,
+and cats-effect ships fiber-locals for `IO` only.
+
+For `IO` that is `OperationSession()`. For another effect, supply a slot and build the handover from it:
+
+```scala
+// Whatever primitive the effect has for per-fiber values
+given slot: FiberLocal[MyEffect, Option[Lease[MyEffect]]] = ???
+
+val operationSession: OperationSession[MyEffect] = OperationSession.fiberLocal(slot)
+```
+
+The slot has to keep fibers apart: a fiber must never read the lease another fiber published. Inheriting the value into forked fibers is optional — a
+slot that inherits (`IOLocal`, a ZIO `FiberRef`) lets work a forked fiber runs inside an operation join that operation's transaction, a slot that does
+not lets the fork lease a session of its own, which on a small pool waits for the connection the operation holds.
+
+A `Session[F]` still needs the type classes Skunk asks for — `Temporal`, `Network`, `Console` and the OpenTelemetry providers — so this only gets you
+as far as your effect and its instances allow. The test suite runs the runtime in `ZIO Task` this way.
 
 ## Registry Transaction Semantics
 
