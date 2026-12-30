@@ -170,6 +170,38 @@ class PostgresRuntimeTest extends AnyFreeSpec with PostgresSuite with WorkflowRu
       result.timeout(30.seconds).unsafeRunSync()
       succeed
     }
+
+    "should work for a schema-qualified table name" in {
+      import TestCtx.*
+
+      // The journal table does not have to live in a schema on the session's search path. Handing `reporting.workflow_journal`
+      // to skunk's `Identifier` as a whole would quote the complete string as one relation name, so the table would not resolve.
+      val setup: List[Command[Void]] = List(
+        sql"create schema if not exists reporting".command,
+        sql"drop table if exists reporting.workflow_journal".command,
+        sql"create table reporting.workflow_journal (event_id serial primary key, template_id text not null, instance_id text not null, event_data bytea not null, created_at timestamp not null default current_timestamp)".command,
+      )
+      withSession(session => setup.traverse_(session.execute(_).void)).timeout(30.seconds).unsafeRunSync()
+
+      val wio: WIO.Initial = WIO
+        .runIO[Any](_ => IO(Done()))
+        .handleEvent((_, _) => State())
+        .done
+
+      val storage = PostgresWorkflowStorage[WCEvent[Ctx]](tableName = "reporting.workflow_journal")(using noopCodec(Done()))
+      val engine  = WorkflowInstanceEngine.basic[IO, TestCtx.Ctx]()
+      val runtime = DatabaseRuntime.create(wio, State(), sessionResource, engine, storage, "workflow")
+
+      val result = for {
+        workflowInstance <- runtime.createInstance("1")
+        _                <- workflowInstance.wakeup()
+        rows             <- withSession(_.unique(sql"select count(*) from reporting.workflow_journal".query(int8)))
+        _                <- IO(assert(rows > 0))
+      } yield ()
+
+      result.timeout(30.seconds).unsafeRunSync()
+      succeed
+    }
   }
 
   private val ioRunSync: [A] => IO[A] => A = [A] => (fa: IO[A]) => fa.unsafeRunSync()

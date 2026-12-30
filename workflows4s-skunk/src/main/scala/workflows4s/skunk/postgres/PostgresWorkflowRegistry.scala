@@ -9,7 +9,6 @@ import io.circe.Json
 import io.circe.parser.parse
 import skunk.*
 import skunk.codec.all.*
-import skunk.data.Identifier
 import skunk.implicits.*
 import workflows4s.runtime.WorkflowInstanceId
 import workflows4s.runtime.registry.WorkflowRegistry.ExecutionStatus
@@ -78,7 +77,10 @@ object PostgresWorkflowRegistry {
 
     override val operationSession: Option[OperationSession] = operationSessionOpt
 
-    private val table: Identifier = Identifier.fromValue(tableName).fold(e => throw new IllegalArgumentException(e.toString), identity)
+    // Rendered by RelationName so that schema-qualified names such as "reporting.workflow_registry" keep working;
+    // the `#$relationName` interpolation embeds the result as a literal instead of quoting the whole string as one
+    // identifier.
+    private val relationName: String = RelationName.render(tableName)
 
     private val optTs: Codec[Option[OffsetDateTime]] = timestamptz.opt
 
@@ -104,20 +106,20 @@ object PostgresWorkflowRegistry {
       executionStatus match {
         case ExecutionStatus.Running | ExecutionStatus.Awaiting =>
           val status = executionStatus.toString
-          val c      = sql"""INSERT INTO $table (template_id, instance_id, status, created_at, updated_at, tags)
+          val c      = sql"""INSERT INTO #$relationName (template_id, instance_id, status, created_at, updated_at, tags)
                             |VALUES (${text}, ${text}, ${text}, ${timestamptz}, ${timestamptz}, ${text}::jsonb)
                             |ON CONFLICT (template_id, instance_id)
                             |DO UPDATE SET status = ${text}, updated_at = ${timestamptz}, tags = ${text}::jsonb
-                            |WHERE $table.updated_at <= ${timestamptz}""".stripMargin.command
+                            |WHERE #$relationName.updated_at <= ${timestamptz}""".stripMargin.command
           session.execute(c)(id.templateId, id.instanceId, status, now, now, tagsJson, status, now, tagsJson, now).void
         case ExecutionStatus.Finished if keepFinished           =>
           val status = ExecutionStatus.Finished.toString
           val c      =
-            sql"""INSERT INTO $table (template_id, instance_id, status, created_at, updated_at, wakeup_at, tags)
+            sql"""INSERT INTO #$relationName (template_id, instance_id, status, created_at, updated_at, wakeup_at, tags)
                  |VALUES (${text}, ${text}, ${text}, ${timestamptz}, ${timestamptz}, ${optTs}, ${text}::jsonb)
                  |ON CONFLICT (template_id, instance_id)
                  |DO UPDATE SET status = ${text}, updated_at = ${timestamptz}, wakeup_at = ${optTs}, wakeup_claimed_at = ${optTs}, tags = ${text}::jsonb
-                 |WHERE $table.updated_at <= ${timestamptz}""".stripMargin.command
+                 |WHERE #$relationName.updated_at <= ${timestamptz}""".stripMargin.command
           session
             .execute(c)(
               id.templateId,
@@ -136,10 +138,10 @@ object PostgresWorkflowRegistry {
             )
             .void
         case ExecutionStatus.Finished                           =>
-          val c = sql"""DELETE FROM $table
+          val c = sql"""DELETE FROM #$relationName
                        |WHERE template_id = ${text}
                        |  AND instance_id = ${text}
-                       |  AND $table.updated_at <= ${timestamptz}""".stripMargin.command
+                       |  AND #$relationName.updated_at <= ${timestamptz}""".stripMargin.command
           session.execute(c)((id.templateId, id.instanceId, now)).void
       }
     }
@@ -154,14 +156,14 @@ object PostgresWorkflowRegistry {
           // Upsert so a wakeup can be scheduled before the engine has registered the instance.
           // Resetting the claim marks the new wakeup as not-yet-dispatched, even if set mid-dispatch.
           val wakeupTs = OffsetDateTime.ofInstant(t, ZoneOffset.UTC)
-          val c        = sql"""INSERT INTO $table (template_id, instance_id, status, created_at, updated_at, wakeup_at)
+          val c        = sql"""INSERT INTO #$relationName (template_id, instance_id, status, created_at, updated_at, wakeup_at)
                               |VALUES (${text}, ${text}, ${text}, ${timestamptz}, ${timestamptz}, ${timestamptz})
                               |ON CONFLICT (template_id, instance_id)
                               |DO UPDATE SET wakeup_at = ${timestamptz}, wakeup_claimed_at = ${optTs}""".stripMargin.command
           session.execute(c)(id.templateId, id.instanceId, ExecutionStatus.Awaiting.toString, now, now, wakeupTs, wakeupTs, None).void
         case None    =>
           // Plain update — don't resurrect a row deleted because the workflow finished.
-          val c = sql"""UPDATE $table SET wakeup_at = ${optTs}, wakeup_claimed_at = ${optTs}
+          val c = sql"""UPDATE #$relationName SET wakeup_at = ${optTs}, wakeup_claimed_at = ${optTs}
                        |WHERE template_id = ${text} AND instance_id = ${text}""".stripMargin.command
           session.execute(c)(None, None, id.templateId, id.instanceId).void
       }
@@ -193,7 +195,7 @@ object PostgresWorkflowRegistry {
         val now            = Instant.now(clock)
         val nowTs          = OffsetDateTime.ofInstant(now, ZoneOffset.UTC)
         val claimExpiredTs = OffsetDateTime.ofInstant(now.minusMillis(claimTimeout.toMillis), ZoneOffset.UTC)
-        val q              = sql"""UPDATE $table SET wakeup_claimed_at = ${timestamptz}
+        val q              = sql"""UPDATE #$relationName SET wakeup_claimed_at = ${timestamptz}
                                   |WHERE wakeup_at IS NOT NULL AND wakeup_at <= ${timestamptz}
                                   |  AND (wakeup_claimed_at IS NULL OR wakeup_claimed_at <= ${timestamptz})
                                   |RETURNING template_id, instance_id, wakeup_at, wakeup_claimed_at""".stripMargin
@@ -203,14 +205,14 @@ object PostgresWorkflowRegistry {
 
     // The guards on `wakeup_at` and `wakeup_claimed_at` make this a no-op if the callback (or anyone else) scheduled a new wakeup mid-dispatch.
     private def completeDispatch(id: WorkflowInstanceId, dueAt: OffsetDateTime, claimedAt: OffsetDateTime): IO[Unit] = {
-      val c = sql"""UPDATE $table SET wakeup_at = ${optTs}, wakeup_claimed_at = ${optTs}
+      val c = sql"""UPDATE #$relationName SET wakeup_at = ${optTs}, wakeup_claimed_at = ${optTs}
                    |WHERE template_id = ${text} AND instance_id = ${text}
                    |  AND wakeup_at = ${timestamptz} AND wakeup_claimed_at = ${timestamptz}""".stripMargin.command
       withSession(_.execute(c)(None, None, id.templateId, id.instanceId, dueAt, claimedAt).void)
     }
 
     private def releaseClaim(id: WorkflowInstanceId, claimedAt: OffsetDateTime): IO[Unit] = {
-      val c = sql"""UPDATE $table SET wakeup_claimed_at = ${optTs}
+      val c = sql"""UPDATE #$relationName SET wakeup_claimed_at = ${optTs}
                    |WHERE template_id = ${text} AND instance_id = ${text}
                    |  AND wakeup_claimed_at = ${timestamptz}""".stripMargin.command
       withSession(_.execute(c)(None, id.templateId, id.instanceId, claimedAt).void)
@@ -219,7 +221,7 @@ object PostgresWorkflowRegistry {
 
     override def getExecutingWorkflows(notUpdatedFor: FiniteDuration): fs2.Stream[IO, WorkflowInstanceId] = {
       val q = sql"""SELECT template_id, instance_id
-                   |FROM $table
+                   |FROM #$relationName
                    |WHERE status = ${text} AND updated_at <= ${timestamptz}
                    |ORDER BY updated_at ASC, template_id ASC, instance_id ASC""".stripMargin
         .query(text *: text)
@@ -253,7 +255,7 @@ object PostgresWorkflowRegistry {
       val offsetFr = query.offset.fold[Fragment[Void]](sql"")(o => rawFragment(s"OFFSET $o"))
 
       val q = combineAll(
-        sql"SELECT template_id, instance_id, status, created_at, updated_at, wakeup_at, tags::text FROM $table",
+        sql"SELECT template_id, instance_id, status, created_at, updated_at, wakeup_at, tags::text FROM #$relationName",
         sql" ",
         whereFr,
         sql" ",
@@ -271,7 +273,7 @@ object PostgresWorkflowRegistry {
 
     private def countOn(session: Session[IO], templateId: String, query: WorkflowSearch.Query): IO[Int] = {
       val whereFr = buildWhere(templateId, query)
-      val q       = combineAll(sql"SELECT COUNT(*) FROM $table", sql" ", whereFr).query(int8)
+      val q       = combineAll(sql"SELECT COUNT(*) FROM #$relationName", sql" ", whereFr).query(int8)
       session.unique(q).map(_.toInt)
     }
 
